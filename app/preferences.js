@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { readLogin, saveLogin } from "./extension-login";
 import {
   Phone,
   AudioLines,
@@ -9,6 +10,17 @@ import {
 import { base, validate } from "./options";
 export default function Preferences({ data, save }) {
   const original = data.prefs || base;
+  const [saved, markSaved] = useState(() => !!readLogin(data.extension));
+  function updateLogin(input, remove = false) {
+    try {
+      saveLogin(data.extension, remove ? "" : input.value);
+      input.value = "";
+      markSaved(!remove);
+      E("");
+    } catch {
+      E("Không thể lưu thông tin Callio trên trình duyệt này.");
+    }
+  }
   const [v, set] = useState(original),
     [error, E] = useState(""),
     [busy, B] = useState(false);
@@ -38,6 +50,7 @@ export default function Preferences({ data, save }) {
   }
   async function submit(e) {
     e.preventDefault();
+    const input = e.currentTarget.elements.extensionPassword;
     E("");
     try {
       const values = validate(v);
@@ -52,6 +65,7 @@ export default function Preferences({ data, save }) {
         return;
       B(true);
       await save(values);
+      if (input?.value) updateLogin(input);
       set(values);
     } catch (err) {
       E(err.message);
@@ -107,7 +121,7 @@ export default function Preferences({ data, save }) {
             <AudioLines />
             ElevenLabs
           </h2>
-          {field("agent", "Agent ID")}
+          <p>Trợ lý duy nhất · Trung</p>
           {field("phone", "Phone Number ID")}
           {field("duration", "Thời lượng tối đa (giây)", 30, 300)}
           <p>
@@ -119,8 +133,23 @@ export default function Preferences({ data, save }) {
         <section className="panel grid gap-4 content-start">
           <h2>
             <Phone />
-            Callio · Gọi trực tiếp
+            Callio · Máy nhánh
           </h2>
+          <p>{data.extension?.ext ? "Máy nhánh " + data.extension.ext + " · " + data.extension.domain : "Chưa cấu hình máy nhánh."}</p>
+          {!data.demo && data.extension?.ext && data.extension.domain && (
+            <>
+              <label>Mật khẩu máy nhánh Callio
+                <input type="password" name="extensionPassword" autoComplete="off"
+                  placeholder={saved ? "Đã lưu · Nhập để thay đổi" : "Nhập một lần rồi lưu cài đặt"} />
+              </label>
+              <small>Trình duyệt này lưu mã có thể dùng để gọi. Chỉ lưu trên máy cá nhân.</small>
+              {saved && <button type="button" className="light" disabled={busy}
+                onClick={e => updateLogin(e.currentTarget.form.elements.extensionPassword, true)}>
+                Xóa thông tin Callio trên máy này
+              </button>}
+            </>
+          )}
+          <details><summary>API Callio riêng (không cần cho máy nhánh)</summary>
           {field("path", "Đường dẫn ID trong phản hồi")}
           <label>
             Mẫu JSON gửi đi
@@ -135,6 +164,7 @@ export default function Preferences({ data, save }) {
             điền trường nghiệp vụ theo mẫu nhà cung cấp, không nhập khóa hoặc
             mật khẩu.
           </p>
+          </details>
         </section>
         <section className="panel grid gap-4 content-start">
           <h2>

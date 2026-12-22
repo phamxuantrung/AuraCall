@@ -295,7 +295,7 @@ if [[ "$bridge" != no ]]; then
     cli 'module show like bridge_simple.so' | grep Running
     cli 'module show like res_timing_timerfd.so' | grep Running
     cli 'timing test 50'
-    cli 'confbridge show profile bridge aura_mix' | head -10
+    cli 'confbridge show profile bridge aura_mix' | sed -n '1,10p'
     originate_once 'Local/play@tone-test/n' tone-test listen
     sleep 3
     grep -F 'AURA_PROBE=anh' "$d/log"
@@ -321,7 +321,7 @@ PY
       cli 'core show channels count' | grep '^0 active channels'
     fi
   fi
-  cli 'pjsip show channelstats' | head -n 4
+  cli 'pjsip show channelstats' | sed -n '1,4p'
   echo BridgeReady
 fi
 if [[ "$mode" == register ]]; then

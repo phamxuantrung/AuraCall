@@ -46,6 +46,7 @@ body:has(.atelier) { background: #f4f6f4 }
 .atelier .tunePanel { display:grid; gap:16px; padding-top: 4px }
 .atelier .tunePanel h2 { font-size:16px }
 .knobs { display:grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap:24px }
+.atelier .knobs input[type=range]:disabled { visibility:hidden; }
 .knobs b { color:var(--forest); font-variant-numeric:tabular-nums; padding:1px 6px; border-radius:6px; background:#eaf5ef }
 .atelier .knobs input[type=range] { appearance:none; outline-offset:5px; cursor:pointer; border:0; border-radius:9px; padding:0; margin:16px 0 10px; height:5px; width:100%; background:linear-gradient(to right,#22755f var(--percent),#e4ebe7 var(--percent)) }
 .knobs input::-webkit-slider-thumb { appearance:none; width:16px; height:16px; background:white; border:3px solid #206f59; border-radius:50%; box-shadow:0 2px 4px #14332d30 }

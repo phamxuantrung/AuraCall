@@ -1,5 +1,9 @@
 "use client";
+import CustomerTable from "./customer-table";
+import ExtensionCall from "./extension-call";
+import { listCustomers } from "./customer-list";
 import { readResponse } from "./response";
+import { customerKey, customerTemplate } from "./customers";
 import Toast from "./toast";
 import { callVariables } from "./agent";
 import Studio from "./studio";
@@ -17,7 +21,8 @@ import {
   LogOut,
   Upload,
   Download,
-  Search,
+  ArrowLeft, ChevronRight, Folder, FolderPlus,
+  FolderOpen,
   ArrowRight,
   LockKeyhole,
   Eye,
@@ -31,16 +36,54 @@ export default function Home() {
   const [show, toggle] = state(false);
   const [data, set] = state(null),
     [studio, tab] = state(false),
-    [filter, F] = state("Tất cả"),
-    [search, Q] = state(""),
+    [filter, updateFilter] = state("Tất cả"),
+    [search, updateSearch] = state(""),
     [message, M] = state(""),
     [config, C] = state(defaults),
     [selected, D] = state(null),
     [running, R] = state(false),
     [session, T] = state(null);
   const password = useRef(""),
+    importBox = useRef(null),
+    importFile = useRef(null),
     stop = useRef(false),
     last = useRef(0);
+  const [checked, setChecked] = state(new Set());
+  const [dialing, dial] = state(null);
+  const [deleting, setDeleting] = state(false);
+  const [importing, setImporting] = state(false);
+  const [sort, updateSort] = state("new");
+  const [page, go] = state(0);
+  const [limit, updateLimit] = state(25);
+  const [dense, compact] = state(false);
+  function F(value) { updateFilter(value); go(0); }
+  function Q(value) { updateSearch(value); go(0); }
+  function setSort(value) { updateSort(value); go(0); }
+  function size(value) { updateLimit(value); go(0); }
+  const [folder, setFolder] = state(null);
+  const [destination, setDestination] = state("");
+  const [organizing, setOrganizing] = state(false);
+  useEffect(() => { setChecked(new Set()); }, [search, filter, folder]);
+  useEffect(() => {
+    if (!data || checking) return;
+    sessionStorage.setItem(data.demo ? "aura.demoList" : "aura.customerList",
+      JSON.stringify({ folder, search, filter, sort, page, limit, dense }));
+  }, [!!data, data?.demo, checking, folder, search, filter, sort, page, limit, dense]);
+  function restoreList(d) {
+    let saved;
+    try {
+      saved = JSON.parse(sessionStorage.getItem(d.demo ? "aura.demoList" : "aura.customerList"));
+    } catch { return; }
+    if (!saved || !["all", ""].includes(saved.folder) &&
+        !d.folders?.some(f => f.id === saved.folder)) return;
+    setFolder(saved.folder);
+    if (typeof saved.search === "string") updateSearch(saved.search);
+    if (["Tất cả", "Khách nóng", ...S].includes(saved.filter)) updateFilter(saved.filter);
+    if (["new", "old", "name", "calls", "last"].includes(saved.sort)) updateSort(saved.sort);
+    if ([10, 25, 50, 100].includes(saved.limit)) updateLimit(saved.limit);
+    if (Number.isSafeInteger(saved.page) && saved.page >= 0) go(saved.page);
+    compact(saved.dense === true);
+  }
   async function api(op, b = {}) {
     if (data?.demo) {
       if (op === "history")
@@ -87,6 +130,7 @@ export default function Home() {
   }
   async function restore() {
     const d = await refresh();
+    restoreList(d);
     C(d.config || defaults);
     const view = sessionStorage.getItem("aura.view");
     tab(view === "true" ? true : view === '"settings"' ? "settings" : false);
@@ -95,6 +139,11 @@ export default function Home() {
     restore()
       .catch((e) => {
         if (e.message !== "AUTH") M(e.message);
+        else if (sessionStorage.getItem("aura.demoList")) {
+          const demo = sample();
+          restoreList(demo);
+          set(demo);
+        }
       })
       .finally(() => check(false));
   }, []);
@@ -102,6 +151,8 @@ export default function Home() {
     if (!data.demo) await api("logout");
     sessionStorage.removeItem("aura.view");
     sessionStorage.removeItem("aura.step");
+    sessionStorage.removeItem("aura.customerList");
+    sessionStorage.removeItem("aura.demoList");
     location.reload();
   }
   if (checking)
@@ -176,16 +227,72 @@ export default function Home() {
       </main>
     );
   const prefs = data.prefs || base;
-  const rows = data.rows,
+  const folders = data.folders || [];
+  const activeFolder = folders.find(f => f.id === folder);
+  const atHome = folder === null || (folder !== "" && folder !== "all" && !activeFolder);
+  function openFolder(id) {
+    setFolder(id); F("Tất cả"); Q(""); setChecked(new Set());
+  }
+  const folderName = id => folders.find(f => f.id === id)?.name || "Chưa phân loại";
+  const folderOptions = <>
+    <option value="">Chưa phân loại</option>
+    {folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+  </>;
+  const counts = new Map();
+  for (const c of data.rows) counts.set(c.folder || "", (counts.get(c.folder || "") || 0) + 1);
+  const rows = atHome || folder === "all" ? data.rows : data.rows.filter(c => (c.folder || "") === folder),
     matches = (c, s) => s === "Tất cả" || c.lead_status.startsWith(s);
-  const visible = rows.filter(
-    (c) =>
-      matches(c, filter) &&
-      (c.name + c.phone.replace("+84", "0") + c.phone)
-        .toLowerCase()
-        .includes(search.toLowerCase()),
-  );
-  const queue = visible.filter(eligible).slice(0, prefs.limit);
+  const visible = listCustomers(rows, filter, search, sort);
+  const selectable = visible.filter(c => c.lead_status !== S[1]);
+  const picked = selectable.filter(c => checked.has(c.id));
+  const allChecked = picked.length > 0 && picked.length === selectable.length;
+  const folderLock = running || importing || deleting || organizing || data.demo;
+  async function organize(action, id = folder) {
+    if (folderLock) return;
+    let name;
+    if (action === "rename" || action === "create") {
+      name = prompt("Tên thư mục khách hàng", action === "rename" ? activeFolder?.name : "")?.trim();
+      if (!name) return;
+    }
+    if (action === "remove" && !confirm("Xóa thư mục “" + activeFolder.name + "”? Khách bên trong sẽ chuyển về Chưa phân loại.")) return;
+    const ids = action === "move" ? picked.map(c => c.id) : undefined;
+    setOrganizing(true);
+    try {
+      const result = await api("customer-folders", { action, id: action === "create" ? undefined : id, name, ids });
+      await refresh();
+      setChecked(new Set());
+      if (action === "create" || action === "remove") {
+        openFolder(action === "remove" ? null : result.id);
+      }
+      if (action === "move") M("Đã chuyển " + ids.length + " khách vào " + folderName(id));
+    } finally { setOrganizing(false); }
+  }
+  const queue = (checked.size ? picked : visible).filter(eligible).slice(0, prefs.limit);
+  async function removeCustomers() {
+    if (!picked.length || deleting || running) return;
+    const history = picked.filter(c => c.call_count > 0).length;
+    const warning = history ? "\n" + history + " khách có lịch sử gọi. Lịch sử này cũng sẽ bị xóa khỏi CRM." : "";
+    if (!confirm("Xóa vĩnh viễn " + (picked.length === 1 ? picked[0].name + " (" + picked[0].phone + ")" : picked.length + " khách đã chọn") + "?" + warning + "\nKhông thể hoàn tác.")) return;
+    setDeleting(true);
+    let count = 0;
+    try {
+      for (let i = 0; i < picked.length; i += 80) {
+        count += await api("delete-customers", {
+          ids: picked.slice(i, i+80).map(c => c.id),
+          confirm: true,
+          hasFolders: folders.length > 0,
+          historyCounts: Object.fromEntries(picked.slice(i, i+80).map(c => [c.id, c.call_count])),
+        });
+      }
+      M("Đã xóa " + count + " khách · Bỏ qua " + (picked.length-count) + " khách.");
+    } catch (err) {
+      throw Error("Đã xác nhận xóa " + count + " khách. " + err.message);
+    } finally {
+      setDeleting(false);
+      setChecked(new Set());
+      await refresh();
+    }
+  }
   async function detail(c) {
     D({ ...c, history: await api("history", { id: c.id }) });
   }
@@ -234,6 +341,7 @@ export default function Home() {
       if (/csv$/i.test(f.name))
         rows = (await import("papaparse")).default.parse(await f.text(), {
           header: true,
+          transformHeader: customerKey,
           skipEmptyLines: true,
         }).data;
       else {
@@ -244,15 +352,18 @@ export default function Home() {
           .filter(Boolean)
           .map((v) =>
             Object.fromEntries(
-              keys.slice(1).map((k, i) => [k, v[i + 1] ?? ""]),
+              Array.from(keys.slice(1), (k, i) => [customerKey(k), v[i + 1] ?? ""]),
             ),
           );
       }
-      if (!rows[0] || !("phone" in rows[0])) throw Error("Thiếu cột phone");
+      if (!rows[0]) throw Error("Chưa có khách hàng. Nhập dữ liệu từ dòng 2.");
+      if (!("phone" in rows[0])) throw Error("Thiếu cột SĐT hoặc phone.");
       let n = 0;
-      for (let i = 0; i < rows.length; i += 300)
-        n += await api(op, { rows: rows.slice(i, i + 300) });
-      await refresh();
+      try {
+        for (let i = 0; i < rows.length; i += 300)
+          n += await api(op, { rows: rows.slice(i, i + 300), folder: destination });
+      } finally { await refresh(); }
+      openFolder(destination);
       M(
         "Đã thêm " +
           n +
@@ -310,12 +421,18 @@ export default function Home() {
       </label>
     );
   }
+  async function template() {
+    const book = new (await import("exceljs")).default.Workbook();
+    customerTemplate(book);
+    await downloadExcel(book, "AuraCall-Mau-khach-hang.xlsx");
+  }
   async function report() {
     const w = new (await import("exceljs")).default.Workbook(),
       s = w.addWorksheet("Khách hàng");
     const keys = [
       "name",
       "phone",
+      "address",
       "age_group",
       "family_status",
       "note",
@@ -324,23 +441,30 @@ export default function Home() {
       "call_count",
       "last_call_at",
     ];
-    s.addRow([...keys, "ai_summary", "next_action", "duration"]);
+    s.addRow([...keys, "Thư mục", "ai_summary", "next_action", "duration"]);
     for (const c of visible) {
       const l =
         data.logs.find((x) => x.customer_id === c.id) ||
         (c.call_count ? (await api("history", { id: c.id }))[0] : null);
       s.addRow([
         ...keys.map((k) => c[k]),
+        folderName(c.folder),
         l?.ai_summary,
         l?.next_action,
         l?.duration,
       ]);
     }
     s.columns.forEach((c) => (c.width = 24));
+    await downloadExcel(w, "AuraCall.xlsx");
+  }
+  async function downloadExcel(w, filename) {
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([await w.xlsx.writeBuffer()]));
-    a.download = "AuraCall.xlsx";
+    a.href = URL.createObjectURL(new Blob([await w.xlsx.writeBuffer()], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }));
+    a.download = filename;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
   }
   async function test() {
     if (session) {
@@ -370,15 +494,29 @@ export default function Home() {
       );
     }
     const { Conversation } = await import("@elevenlabs/client");
-    const { token } = await api("token");
-    T(
-      await Conversation.startSession({
+    const { token } = await api("token", { agent: data.prefs.agent });
+    let disconnected = false, spoke = false, conversationId;
+    last.current = 0;
+    const active = await Conversation.startSession({
         conversationToken: token,
         connectionType: "webrtc",
         dynamicVariables: callVariables("Minh", "Gọi thử"),
-        onDisconnect: () => T(null),
+        onConnect: (info) => { conversationId = info.conversationId; },
+        onDisconnect: async (details) => {
+          disconnected = true;
+          T(null);
+          if (details?.reason === "user") return;
+          if (spoke && details?.reason !== "error") return;
+          const label = config.agent_name || "Trợ lý";
+          M(label + (spoke ? " bị ngắt kết nối." : " chưa phát lời chào. Phiên ElevenLabs đã ngắt."));
+          if (!conversationId || spoke) return;
+          const result = await api("test-status", { id: conversationId }).catch(() => null);
+          if (result?.code === 3000)
+            M("ElevenLabs không khởi tạo được phiên cho " + label + " (3000). Kiểm tra Conversations trên ElevenLabs.");
+        },
         onError: (m) => M(String(m)),
         onModeChange: ({ mode }) => {
+          if (mode === "speaking") spoke = true;
           if (mode === "listening") last.current = performance.now();
           else if (last.current)
             M(
@@ -387,8 +525,8 @@ export default function Home() {
                 " ms",
             );
         },
-      }),
-    );
+      });
+    if (!disconnected) T(active);
   }
   const field = (k, label, Tag = "input") => (
     <label>
@@ -401,11 +539,11 @@ export default function Home() {
   );
   return (
     <>
-      <header>
+      <header className="appNav">
         <Brand /> {data.demo && <small>Dữ liệu mẫu</small>}
         <button
           className={studio ? "light" : ""}
-          onClick={() => navigate(false)}
+          onClick={() => { openFolder(null); navigate(false); }}
         >
           <Users />
           Khách hàng
@@ -428,7 +566,7 @@ export default function Home() {
           <LogOut /> Thoát
         </button>
       </header>
-      <main className="max-w-7xl mx-auto p-5 md:p-9">
+      <main className={studio ? "max-w-7xl mx-auto p-5 md:p-9" : "crm"}>
         <Toast message={message} clear={M} />
         {running && (
           <button onClick={() => (stop.current = true)}>
@@ -470,26 +608,71 @@ export default function Home() {
           </>
         ) : (
           <>
-            <footer>
-              <h1 className="mr-auto">Khách hàng</h1>
-              {upload("import", "Nhập dữ liệu", ".xlsx,.csv")}
+            <footer className="crmTitle">
+              {!atHome && <button className="light backFolder" onClick={() => openFolder(null)}>
+                <ArrowLeft/> Thư mục
+              </button>}
+              <div className="mr-auto folderTitle">
+                <h1>{atHome ? "Thư mục khách hàng" : folder === "all" ? "Tất cả khách hàng" : folderName(folder)}</h1>
+                <p>{atHome && folders.length + " thư mục riêng · "}{rows.length} khách hàng</p>
+              </div>
+              <button className="light" disabled={importing || deleting || organizing} onClick={() => {
+                setDestination(activeFolder?.id || "");
+                importBox.current.showModal();
+              }}>
+                <Upload /> {importing ? "Đang nhập…" : "Nhập Excel"}
+              </button>
+              <dialog ref={importBox} className="importCustomers" aria-labelledby="importTitle">
+                <button className="light float-right" onClick={() => importBox.current.close()}>Đóng</button>
+                <h2 id="importTitle">Nhập khách hàng</h2>
+                <p>Điền Tên, SĐT và Địa chỉ từ dòng 2 của trang tính đầu tiên. Số trùng hoặc sai định dạng sẽ được bỏ qua.</p>
+                <button className="light" onClick={() => run(template)}><Download /> Tải mẫu Excel</button>
+                <label className="mt-4">Nhập vào thư mục
+                  <select value={destination} onChange={e => setDestination(e.target.value)}>{folderOptions}</select>
+                </label>
+                <p>Chọn file .xlsx hoặc .csv để nhập ngay. Gọi AI chỉ áp dụng cho khách đã đồng ý nhận cuộc gọi.</p>
+                <input ref={importFile} hidden type="file" accept=".xlsx,.csv" onChange={e => {
+                  const f = e.target.files[0];
+                  if (!f) return;
+                  e.target.value = "";
+                  importBox.current.close();
+                  setImporting(true);
+                  run(() => file("import", f)).finally(() => setImporting(false));
+                }} />
+                <button onClick={() => importFile.current.click()}><Upload /> Chọn file để nhập</button>
+              </dialog>
+              {atHome ? <button disabled={folderLock} onClick={() => run(() => organize("create"))}><FolderPlus/> Tạo thư mục</button> : <>
               <button className="light" onClick={() => run(report)}>
                 <Download />
                 Xuất Excel
               </button>
               <button
-                disabled={running || !queue.length}
+                disabled={running || deleting || !queue.length}
                 onClick={() => run(() => campaign(queue))}
               >
                 <PhoneOutgoing />
                 Gọi nối tiếp ({queue.length})
               </button>
+              </>}
             </footer>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {atHome ? <section className="folderIndex" aria-label="Mở thư mục khách hàng">
+              {[{id:"all",name:"Tất cả khách hàng"},{id:"",name:"Chưa phân loại"},...folders].map(f =>
+                <button key={f.id} disabled={organizing || deleting || importing} onClick={() => openFolder(f.id)}>
+                  <i>{f.id === "all" ? <Users/> : f.id ? <Folder/> : <FolderOpen/>}</i>
+                  <span>{f.name}</span>
+                  <b>{f.id === "all" ? data.rows.length : counts.get(f.id) || 0} khách</b>
+                  <ChevronRight/>
+                </button>)}
+            </section> : <>
+            {activeFolder && <div className="folderActions">
+              <button disabled={folderLock} onClick={() => run(() => organize("rename"))}>Đổi tên</button>
+              <button disabled={folderLock} onClick={() => run(() => organize("remove"))}>Xóa thư mục</button>
+            </div>}
+            <div className="crmStats">
               {["Tất cả", "Khách nóng", S[4], S[0]].map((s, i) => (
                 <button
                   key={s}
-                  className={"card " + (filter === s ? "active" : "")}
+                  aria-pressed={filter === s} className={"card " + (filter === s ? "active" : "")}
                   onClick={() => F(s)}
                 >
                   <span>
@@ -507,11 +690,15 @@ export default function Home() {
                 </button>
               ))}
             </div>
-            <h2 className="mt-7">
-              <Flame />
-              Khách nóng mới nhất
-            </h2>
-            <div className="flex gap-3 overflow-auto">
+            <CustomerTable {...{
+              page, go, limit, size, dense, compact,
+              visible, rows, search, Q, filter, F, sort, setSort, checked, setChecked,
+              picked, selectable, allChecked, running, deleting, folderLock, folderOptions,
+              organize, run, removeCustomers, detail, campaign, eligible, folder,
+              folderName, M, queue, dial
+            }} />
+            <details className="panel crmHot folderHot"><summary>Khách nóng mới nhất</summary>
+            <div className="hotList">
               {rows
                 .filter((c) => matches(c, "Khách nóng"))
                 .sort((a, b) =>
@@ -524,7 +711,7 @@ export default function Home() {
                     className="hot"
                     onClick={() => run(() => detail(c))}
                   >
-                    {c.name} · {c.lead_status.split(" - ")[1]}
+                    {c.name}<span>{c.lead_status.split(" - ")[1]}</span>
                     <pre>
                       {data.logs.find((l) => l.customer_id === c.id)
                         ?.ai_summary || "Xem lịch sử"}
@@ -535,96 +722,18 @@ export default function Home() {
                 <p>Chưa có khách đồng ý hẹn hoặc nhận thông tin qua Zalo.</p>
               )}
             </div>
-            <section className="panel ledger mt-6 overflow-auto">
-              <footer>
-                <Search />
-                <input
-                  className="max-w-sm mr-auto"
-                  placeholder="Tìm tên hoặc số điện thoại"
-                  value={search}
-                  onChange={(e) => Q(e.target.value)}
-                />
-                <select value={filter} onChange={(e) => F(e.target.value)}>
-                  {["Tất cả", "Khách nóng", ...S].map((s) => (
-                    <option key={s}>{s}</option>
-                  ))}
-                </select>
-              </footer>
-              <table>
-                <thead>
-                  <tr>
-                    {["Khách hàng", "Trạng thái", "Số lượt", "Thao tác"].map(
-                      (s) => (
-                        <th key={s}>{s}</th>
-                      ),
-                    )}
-                  </tr>
-                </thead>
-                <tbody>
-                  {visible.map((c) => (
-                    <tr key={c.id}>
-                      <td>
-                        <i className="avatar">
-                          {c.name.trim().split(/\s+/).at(-1)?.[0]}
-                        </i>
-                        <button
-                          className="link"
-                          onClick={() => run(() => detail(c))}
-                        >
-                          {c.name}
-                        </button>
-                        <div className="number">{c.phone}</div>
-                      </td>
-                      <td>
-                        <span className={"status s" + S.indexOf(c.lead_status)}>
-                          {c.lead_status.replace("Khách nóng - ", "")}
-                        </span>{" "}
-                        {!c.consent && " · Khóa"}
-                      </td>
-                      <td>{c.call_count}</td>
-                      <td>
-                        {["call", "direct"].map((op) => (
-                          <button
-                            key={op}
-                            disabled={
-                              running ||
-                              !(
-                                eligible(c) ||
-                                (op === "direct" &&
-                                  c.consent &&
-                                  matches(c, "Khách nóng"))
-                              )
-                            }
-                            className={op === "call" ? "" : "light"}
-                            onClick={() => run(() => campaign([c], op))}
-                          >
-                            {op === "call" ? (
-                              <>
-                                <AudioLines />
-                                Gọi AI
-                              </>
-                            ) : (
-                              <>
-                                <Phone />
-                                Gọi trực tiếp
-                              </>
-                            )}
-                          </button>
-                        ))}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {!visible.length && (
-                <p>
-                  Không có dữ liệu. Nhập bảng có cột name, phone, age_group,
-                  family_status, note, consent.
-                </p>
-              )}
-            </section>
+            </details>
+            </>}
           </>
         )}
+        {dialing && <ExtensionCall customer={dialing} data={data} api={api} refresh={refresh}
+          close={() => dial(null)}
+          review={() => {
+            const customer = dialing;
+            dial(null);
+            if (selected?.id !== customer.id) run(() => detail(customer));
+          }}
+          settings={() => { dial(null); D(null); navigate("settings"); }} />}
         {selected && (
           <div className="drawer fixed inset-0 bg-black/30 flex justify-end">
             <section className="panel w-full max-w-lg overflow-auto">
@@ -632,7 +741,15 @@ export default function Home() {
                 Đóng
               </button>
               <h2>{selected.name}</h2>
-              {selected.phone} · {selected.age_group} · {selected.family_status}
+              {[selected.phone, selected.age_group, selected.family_status].filter(Boolean).join(" · ")}
+              <div className="my-3"><button disabled={running || deleting} onClick={() => {
+                const c = data.rows.find(row => row.id === selected.id);
+                if (c) dial(c);
+              }}><Phone/> Gọi qua Callio</button></div>
+              <label>Địa chỉ
+                <input value={selected.address || ""}
+                  onChange={e => D({ ...selected, address: e.target.value })} />
+              </label>
               <textarea
                 value={selected.note || ""}
                 onChange={(e) => D({ ...selected, note: e.target.value })}

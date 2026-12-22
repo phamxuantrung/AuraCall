@@ -5,6 +5,9 @@ export const models = {
   eleven_turbo_v2_5: "Turbo v2.5",
 };
 export const legacy = "eleven_flash_v2_5";
+export function supportsSpeed(id = legacy) {
+  return id === "eleven_flash_v2_5" || id === "eleven_turbo_v2_5";
+}
 export function modelId(id = legacy) {
   if (typeof id !== "string" || !Object.hasOwn(models, id))
     throw Error("CRM: hãy chọn model giọng nói được hỗ trợ.");

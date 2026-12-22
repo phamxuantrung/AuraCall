@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { models, legacy } from "./models";
+import { models, legacy, supportsSpeed } from "./models";
 import {
   X,
   Search,
@@ -322,7 +322,7 @@ export default function Library({
               />
             </label>
             <p>
-              {models[config.model_id || legacy]} · Tốc độ {speed}× · Ổn định{" "}
+              {models[config.model_id || legacy]} · {supportsSpeed(config.model_id || legacy) && `Tốc độ ${speed}× · `}Ổn định{" "}
               {Math.round(stability * 100)}% · Tương đồng{" "}
               {Math.round(similarity_boost * 100)}%
             </p>

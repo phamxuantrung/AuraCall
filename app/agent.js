@@ -20,6 +20,11 @@ const descriptions = {
   profile:
     "Tóm tắt nhóm tuổi và hoàn cảnh gia đình do khách tự chia sẻ. Không suy diễn.",
 };
+export function needsAgentUpdate(remote, draft, duration) {
+  const current = editor(remote);
+  return remote.conversation_config.conversation?.max_duration_seconds !== duration ||
+    Object.keys(current).some(key => JSON.stringify(current[key]) !== JSON.stringify(draft[key]));
+}
 export function buildAgent(c, duration, creating = true) {
   const {
     agent_name,

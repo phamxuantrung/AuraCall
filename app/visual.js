@@ -136,6 +136,7 @@ export function sample() {
     name,
     id,
     phone: "09•• ••• " + (120 + id),
+    address: ["Cầu Giấy, Hà Nội", "Hải Châu, Đà Nẵng", "Thủ Đức, TP.HCM", "Hồng Bàng, Hải Phòng"][id % 4],
     consent: true,
     lead_status: S[[2, 4, 3, 0, 0, 4, 0, 5, 0, 0, 4, 0][id]],
     call_count: [1, 2, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0][id],

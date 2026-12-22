@@ -7,7 +7,6 @@ import { brains } from "./brain";
 import Library from "./library";
 import { useEffect, useState } from "react";
 import {
-  Plus,
   RefreshCw,
   Phone,
   Save,
@@ -18,7 +17,7 @@ import {
   Check,
   FileText,
 } from "lucide-react";
-import { models, legacy } from "./models";
+import { models, legacy, supportsSpeed } from "./models";
 function VoicePreview({ api, config, run }) {
   const label = models[config.model_id || legacy];
   const [url, setUrl] = useState("");
@@ -59,7 +58,7 @@ export default function Studio({
     document.querySelector(".studio")?.scrollIntoView({block:"start"});
     sessionStorage.setItem("aura.step", String(i));
   }
-  const [lists, L] = useState({ voices: [], agents: [] }),
+  const [lists, L] = useState({ voices: [] }),
     [busy, B] = useState(false),
     [error, E] = useState(""),
     [bound, A] = useState(data.prefs?.agent || "");
@@ -87,7 +86,7 @@ export default function Studio({
     }
   }
   function reload() {
-    return run(() => Promise.all([load("agents"), load("voices")]));
+    return run(() => load("voices"));
   }
   useEffect(() => {
     if (!data.demo) reload();
@@ -128,13 +127,6 @@ export default function Studio({
     )
       return;
     if (
-      op === "create" &&
-      !confirm(
-        "Tạo Agent riêng tư trên ElevenLabs từ bản đang soạn và chọn làm Agent hiện tại? Gọi thật sẽ được tắt.",
-      )
-    )
-      return;
-    if (
       op === "save" &&
       !confirm(
         "Đồng bộ kịch bản, giọng, tài liệu, thời lượng và các trường phân loại lên Agent hiện tại?",
@@ -148,12 +140,9 @@ export default function Studio({
       M(
         op === "select"
           ? "Đã tải Agent. Kiểm tra và lưu đồng bộ trước khi gọi thật."
-          : op === "create"
-            ? "Đã tạo Agent tiếng Việt và lưu ID. Bạn có thể gọi thử."
-            : "Đã đồng bộ",
+          : "Đã đồng bộ",
       );
       await refresh();
-      if (op === "create") await load("agents");
       if (op === "select") move(0);
       else if (step !== 1) move(2);
     });
@@ -171,8 +160,8 @@ export default function Studio({
     "system_prompt",
     "documents",
   ].some((k) => JSON.stringify(config[k]) !== JSON.stringify(data.config?.[k]));
-  const ready =
-    !failed && current && bound === current && data.config?.is_active && !dirty;
+  const micReady = !failed && !!current && bound === current && !dirty;
+  const ready = micReady && data.config?.is_active;
   const voices = lists.voices
     .slice()
     .sort((a, b) => Number(b.language === "vi") - Number(a.language === "vi"));
@@ -209,45 +198,17 @@ export default function Studio({
       )}
       <footer>
         <div className="studioTitle mr-auto"><h1>AI Studio</h1><p>Thiết lập, huấn luyện và thử giọng trợ lý</p></div>
-        <select
-          aria-label="Chọn trợ lý"
-          value={current}
-          disabled={lock}
-          onChange={(e) => sync("select", e.target.value)}
-        >
-          <option disabled value="">
-            Chọn trợ lý có sẵn
-          </option>
-          {current && !lists.agents.some((a) => a.id === current) && (
-            <option value={current}>
-              {config.agent_name || "Trợ lý hiện tại"}
-            </option>
-          )}
-          {lists.agents.map((a) => (
-            <option value={a.id} key={a.id}>
-              {a.name}
-            </option>
-          ))}
-        </select>
+        <strong>{data.config?.agent_name || "Trung"}</strong>
         <button
           className="light"
-          title="Làm mới danh sách"
-          aria-label="Làm mới danh sách"
+          title="Làm mới danh sách giọng"
+          aria-label="Làm mới danh sách giọng"
           onClick={reload}
           disabled={lock}
         >
           <RefreshCw />
         </button>
-        {current && (
-          <button
-            className="light"
-            disabled={lock || !complete}
-            onClick={() => sync("create")}
-          >
-            <Plus />
-            Nhân bản
-          </button>
-        )}
+
       </footer>
       <Toast message={error} clear={E} error />
       <nav className="studioTabs" aria-label="Không gian AI Studio">
@@ -260,8 +221,8 @@ export default function Studio({
       </nav>
       {!ready && !data.demo && <div className="mobileSync">
         <span>{busy ? "Đang xử lý…" : "Chưa đồng bộ"}</span>
-        <button disabled={lock || !complete || bound !== current} onClick={() => sync(current ? "save" : "create")}>
-          <Save />{current ? "Lưu & đồng bộ" : "Tạo trợ lý"}
+        <button disabled={lock || !current || !complete || bound !== current} onClick={() => sync("save")}>
+          <Save />Lưu & đồng bộ
         </button>
       </div>}
       <div className="workbench">
@@ -332,11 +293,12 @@ export default function Studio({
                       <b className="float-right">
                         {i
                           ? Math.round(config[k] * 100) + "%"
-                          : config[k] + "×"}
+                          : supportsSpeed(model) ? config[k] + "×" : "Cố định"}
                       </b>
                       <input
                         style={{"--percent": ((config[k]-(i?0:.7))/(i?1:.5))*100+"%"}}
                         type="range"
+                        disabled={k === "speed" && !supportsSpeed(model)}
                         min={i ? 0 : 0.7}
                         max={i ? 1 : 1.2}
                         step=".01"
@@ -345,6 +307,10 @@ export default function Studio({
                       />
                     </label>
                   ))}</div>
+                  {!supportsSpeed(model) && (
+                    <p>{models[model]} không hỗ trợ chỉnh tốc độ. Chọn Flash v2.5 hoặc Turbo v2.5 để chỉnh và nghe thử.</p>
+                  )}
+                  <p>Nhấn “Nghe lời chào” để thử bản đang chỉnh. Nhấn “Lưu & đồng bộ” để áp dụng cho cuộc gọi tiếp theo.</p>
                 </section>
                 <details>
                   <summary>Nhân bản giọng hoặc nhập Voice ID</summary>
@@ -400,6 +366,13 @@ export default function Studio({
                 {warning || <p>{voice?.name || config.voice_id} · {models[model]}</p>}
                 <PhoneTest {...{ api, data, ready, lock, run, M, current }} />
                 <div className="micHeading"><Mic/><h2>Thử bằng micro</h2></div>
+                {!session && !data.demo && !ready && (
+                  <p>{micReady
+                    ? "Micro dùng bản hiện có trên ElevenLabs. Gọi điện vẫn tắt cho đến khi lưu và đồng bộ."
+                    : dirty ? "Lưu & đồng bộ bản chỉnh sửa trước khi thử micro."
+                    : failed ? "Chọn giọng tương thích ở bước Giọng nói."
+                    : "Chọn lại trợ lý để tải cấu hình hiện tại."}</p>
+                )}
                 <p>Trò chuyện trên máy tính, không gọi đến khách hàng. Có thể tốn credit ElevenLabs.</p>
                 <div className="quote">
                   {(config.first_message || "").replaceAll(
@@ -429,7 +402,7 @@ export default function Studio({
             {step === 2 && (
               <button
                 className="ml-auto"
-                disabled={!session && (lock || !ready)}
+                disabled={!session && (lock || !micReady)}
                 onClick={() => run(test)}
               >
                 <Phone />
@@ -474,19 +447,19 @@ export default function Studio({
                     : failed ? "Chọn model tương thích ở bước Giọng nói."
                     : !complete
                       ? "Điền đủ tên, lời chào và kịch bản."
-                      : ready
+                      : micReady
                         ? "Bạn có thể gọi thử ngay bằng micro."
                         : current
                           ? "Lưu thay đổi lên ElevenLabs trước khi gọi thử."
-                          : "Tạo trợ lý để lưu giọng và kịch bản trên ElevenLabs."}
+                          : "Chưa có kết nối với Trung."}
             </p>
             {!ready && (
               <button
-                disabled={lock || !complete || bound !== current}
-                onClick={() => sync(current ? "save" : "create")}
+                disabled={lock || !current || !complete || bound !== current}
+                onClick={() => sync("save")}
               >
                 <Save />
-                {current ? "Lưu & đồng bộ" : "Tạo trợ lý"}
+                Lưu & đồng bộ
               </button>
             )}
             {ready && step !== 2 && (

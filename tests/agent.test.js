@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildAgent, editor } from "../app/agent.js";
+import { buildAgent, editor, needsAgentUpdate } from "../app/agent.js";
 import { defaults } from "../app/core.js";
 import { brain, deep, gpt } from "../app/brain.js";
 import { cases, opening, script } from "../app/daiichi.js";
@@ -29,6 +29,13 @@ test("Kiểm tra giọng và đồng nhất model khi nghe, lưu, tải lại", 
   assert.throws(() => buildAgent({ ...cfg, model_id: "eleven_v4_eval" }, 60));
 });
 const c = { ...defaults, voice_id: "voice01" };
+test("Không ghi lại trợ lý khi chỉ thay đổi trạng thái đồng bộ nội bộ", () => {
+  const remote = buildAgent(c, 60, false);
+  const draft = { ...editor(remote), is_active: false, current: "same" };
+  assert.equal(needsAgentUpdate(remote, draft, 60), false);
+  assert.equal(needsAgentUpdate(remote, draft, 90), true);
+  assert.equal(needsAgentUpdate(remote, { ...draft, first_message: "Chào bạn" }, 60), true);
+});
 test("Agent riêng tư có bốn trường CRM và kết thúc cuộc gọi", () => {
   const a = buildAgent(c, 55);
   assert.equal(a.platform_settings.auth.enable_auth, true);

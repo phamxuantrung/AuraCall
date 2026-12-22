@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import { libraryQuery, voiceId, sampleBody } from "../../voices";
 import { issue, verify, ttl } from "../../session";
-import { buildAgent, editor, callVariables } from "../../agent";
+import { buildAgent, editor, callVariables, needsAgentUpdate } from "../../agent";
 import { readPrefs, storePrefs } from "../../prefs";
 import { training, checkVoice, legacy, modelId } from "../../models";
 import { brain, deep } from "../../brain";
@@ -9,6 +9,9 @@ import { books } from "../../book-store";
 import { unanswered } from "../../call-result";
 import { validate } from "../../options";
 import { createClient } from "@supabase/supabase-js";
+import { customerFields, customerNote, deletionIds } from "../../customers.js";
+import { readFolders, writeFolders } from "../../customer-folders.js";
+import { dialTarget, extensionSettings } from "../../callio-phone.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { phone, classify, statuses } from "../../core";
 const e = process.env,
@@ -165,6 +168,30 @@ export async function POST(req, { params }) {
     const upload = ["clone", "document"].includes(op),
       b = upload ? await req.formData() : await req.json();
     if (op === "playbooks") return json(await books(db, b));
+    if (op === "dial-extension" || op === "extension-log") {
+      if (!trusted || !verify(jar.get(name)?.value, e)) return deny();
+      const c = await q(db.from("customers").select("id,phone,consent,lead_status,call_count")
+        .eq("id", b.id).single());
+      if (op === "dial-extension") {
+        const prefs = await readPrefs(db, e);
+        const number = dialTarget(c, b.phone, prefs.enabled);
+        if ((await q(db.from("call_logs").select("id").is("call_outcome", null).limit(1))).length)
+          throw Error("CRM: Đang có cuộc gọi khác.");
+        return json({ ...extensionSettings(e), number });
+      }
+      if (!Number.isInteger(b.seconds) || b.seconds < 0 || b.seconds > 86400 ||
+          !/^[a-f0-9-]{36}$/.test(b.eventId) || typeof b.connected !== "boolean" || c.phone !== b.phone)
+        throw Error("CRM: Thông tin cuộc gọi không hợp lệ.");
+      const recorded = await q(db.from("call_logs").upsert({
+        id: b.eventId, customer_id: c.id, call_sid: "manual-" + b.eventId,
+        duration: b.seconds, call_outcome: b.connected ? "Callio · Đã kết nối" : "Callio · Chưa kết nối",
+      }, { onConflict: "id", ignoreDuplicates: true }).select("id"));
+      if (recorded.length) await q(db.from("customers").update({
+        call_count: c.call_count + 1, last_call_at: new Date().toISOString(),
+      }).eq("id", c.id).eq("call_count", c.call_count));
+      return json(true);
+    }
+    if (op === "customer-folders") return json({ id: await writeFolders(db, b) });
     if (op === "voice-library") {
       const d = await el("shared-voices?" + libraryQuery(b));
       return json({
@@ -203,13 +230,13 @@ export async function POST(req, { params }) {
         sample,
       );
     }
+    if (op === "create" || op === "agents") return deny();
     const prefs = [
       "practice",
       "try-pbx",
       "try-phone",
       "list",
       "settings",
-      "create",
       "select",
       "token",
       "save",
@@ -242,7 +269,7 @@ export async function POST(req, { params }) {
       return json({ text: last.message, ms: Date.now() - start });
     }
     if (op === "settings") {
-      const next = validate({ ...b, model_id: prefs.model_id, llm: prefs.llm });
+      const next = validate({ ...b, agent: prefs.agent, model_id: prefs.model_id, llm: prefs.llm });
       if (next.agent !== prefs.agent || next.duration !== prefs.duration) {
         const pending = await q(
           db.from("call_logs").select("id").is("call_outcome", null).limit(1),
@@ -263,6 +290,13 @@ export async function POST(req, { params }) {
         "CRM: bổ sung Agent ID trong Cài đặt và khóa ElevenLabs trên máy chủ",
       );
     const config = () => q(db.from("ai_configs").select().maybeSingle());
+    async function checkAgentAvailability(remote) {
+      const agent = remote ?? await el("convai/agents/" + prefs.agent);
+      const safety = agent.platform_settings?.safety;
+      if (safety?.is_blocked_ivc && safety.is_blocked_non_ivc)
+        throw Error("CRM: ElevenLabs đang chặn trợ lý " + agent.name +
+          " theo kiểm tra an toàn. Kiểm tra trong ElevenLabs → Agents hoặc liên hệ hỗ trợ ElevenLabs để yêu cầu xem xét.");
+    }
     if (op === "try-pbx") {
       if (
         process.platform !== "win32" ||
@@ -282,6 +316,7 @@ export async function POST(req, { params }) {
         !(await config())?.is_active
       )
         throw Error("CRM: kiểm tra số nhận và trợ lý");
+      await checkAgentAvailability();
       const trunk = await el(
         "convai/phone-numbers/" + (e.PBX_PHONE_ID || prefs.phone),
       );
@@ -394,6 +429,7 @@ export async function POST(req, { params }) {
         ).length
       )
         throw Error("CRM: đang có cuộc gọi");
+      await checkAgentAvailability();
       const result = await el("convai/sip-trunk/outbound-call", {
         agent_id: prefs.agent,
         agent_phone_number_id: line.id,
@@ -413,6 +449,7 @@ export async function POST(req, { params }) {
       return json({ accepted: true, id: result.conversation_id });
     }
     if (op === "list") {
+      const { folders, members } = await readFolders(db);
       let rows = [];
       for (;;) {
         const page = await q(
@@ -427,9 +464,11 @@ export async function POST(req, { params }) {
         if (page.length < 500) break;
       }
       return json({
-        rows,
+        folders,
+        rows: rows.map(row => ({ ...customerFields(row), folder: members[row.id] || "" })),
         config: await config().then(c => c && ({ ...c, model_id: prefs.model_id || legacy, llm: prefs.llm || deep })),
         prefs,
+        extension: { ext: e.PBX_EXTENSION, domain: e.PBX_HOST },
         connections: {
           "Khóa ElevenLabs": !!e.ELEVENLABS_API_KEY,
           "Chữ ký webhook ElevenLabs": !!e.WEBHOOK_SECRET,
@@ -457,6 +496,24 @@ export async function POST(req, { params }) {
             .order("created_at", { ascending: false }),
         ),
       );
+    if (op === "delete-customers") {
+      const ids = deletionIds(b);
+      const candidates = await q(db.from("customers").select("id,call_count")
+        .in("id", ids).neq("lead_status", statuses[1]));
+      const safe = candidates.filter(c => c.call_count === b.historyCounts?.[c.id]).map(c => c.id);
+      if (!safe.length) return json(0);
+      if (safe.some(id => b.historyCounts[id] > 0)) {
+        const pending = await q(db.from("call_logs").select("id")
+          .in("customer_id", safe).is("call_outcome", null).limit(1));
+        if (pending.length) throw Error("CRM: chờ cuộc gọi kết thúc trước khi xóa.");
+        await q(db.from("call_logs").delete().in("customer_id", safe).not("call_outcome", "is", null));
+      }
+      const removed = await q(db.from("customers").delete().in("id", safe)
+        .neq("lead_status", statuses[1]).select("id"));
+      if (removed.length && b.hasFolders)
+        await writeFolders(db, { action: "move", id: "", ids: removed.map(c => c.id) });
+      return json(removed.length);
+    }
     if (op === "import") {
       const rows = b.rows
         .filter((r) => phone(r.phone))
@@ -465,21 +522,22 @@ export async function POST(req, { params }) {
           name: String(r.name || "Anh/chị"),
           age_group: r.age_group,
           family_status: r.family_status,
-          note: r.note,
+          note: customerNote(r),
           consent: String(r.consent).toLowerCase() === "true",
         }));
-      return json(
-        rows.length
-          ? (
-              await q(
-                db
-                  .from("customers")
-                  .upsert(rows, { onConflict: "phone", ignoreDuplicates: true })
-                  .select("id"),
-              )
-            ).length
-          : 0,
-      );
+      if (!rows.length) return json(0);
+      if (b.folder && !(await readFolders(db)).folders.some(f => f.id === b.folder))
+        throw Error("CRM: Không tìm thấy thư mục để nhập.");
+      const added = await q(db.from("customers")
+        .upsert(rows, { onConflict: "phone", ignoreDuplicates: true }).select("id"));
+      if (b.folder && added.length) {
+        try {
+          await writeFolders(db, { action: "move", id: b.folder, ids: added.map(c => c.id) });
+        } catch {
+          throw Error("CRM: Đã thêm khách nhưng chưa lưu được thư mục. Kiểm tra Chưa phân loại.");
+        }
+      }
+      return json(added.length);
     }
     if (op === "edit" && b.status !== statuses[1])
       return json(
@@ -487,7 +545,7 @@ export async function POST(req, { params }) {
           db
             .from("customers")
             .update({
-              note: b.note,
+              note: customerNote(b),
               consent: b.consent && b.status !== statuses[5],
               lead_status: b.status,
             })
@@ -500,10 +558,14 @@ export async function POST(req, { params }) {
       );
     if (op === "audio" && /^[\w-]+$/.test(b.id))
       return await el("convai/conversations/" + b.id + "/audio");
-    if (op === "token")
+    if (op === "token") {
+      if (b.agent !== prefs.agent)
+        throw Error("CRM: trợ lý đã thay đổi. Tải lại trang trước khi thử micro.");
+      await checkAgentAvailability();
       return json(
         await el("convai/conversation/token?agent_id=" + prefs.agent),
       );
+    }
     if (upload) {
       const f = b.get("file"),
         clone = op === "clone";
@@ -525,32 +587,27 @@ export async function POST(req, { params }) {
         await el(clone ? "voices/add" : "convai/knowledge-base/file", form),
       );
     }
-    if (["voices", "agents"].includes(op)) {
-      const voices = op === "voices";
+    if (op === "voices") {
       const params = new URLSearchParams({ page_size: "50" });
-      if (b.cursor) params.set(voices ? "next_page_token" : "cursor", b.cursor);
+      if (b.cursor) params.set("next_page_token", b.cursor);
       const page = await el(
-        (voices ? "voices" : "convai/agents") + "?" + params,
+        "voices" + "?" + params,
         undefined,
         "GET",
-        voices ? "v2" : "v1",
+        "v2",
       );
       return json({
-        items: page[op].map((v) =>
-          voices
-            ? {
+        items: page.voices.map((v) => ({
                 id: v.voice_id,
                 name: v.name,
                 preview: v.preview_url,
                 language: v.labels?.language,
                 training: training(v),
-              }
-            : { id: v.agent_id, name: v.name },
-        ),
+              })),
         cursor: page.has_more ? page.next_page_token || page.next_cursor : null,
       });
     }
-    if (["create", "select", "save"].includes(op)) {
+    if (["select", "save"].includes(op)) {
       if (!e.ELEVENLABS_API_KEY) throw Error("CRM: thiếu khóa ElevenLabs");
       if ((b.current || "") !== prefs.agent)
         throw Error("CRM: Agent đã thay đổi, hãy tải lại trang");
@@ -565,25 +622,25 @@ export async function POST(req, { params }) {
       let id = prefs.agent,
         c = b;
       if (op === "select") {
-        if (!/^[a-zA-Z0-9_-]{1,150}$/.test(b.id))
+        if (b.id !== prefs.agent || !/^[a-zA-Z0-9_-]{1,150}$/.test(b.id))
           throw Error("CRM: ID không hợp lệ");
         id = b.id;
         c = editor(await el("convai/agents/" + id));
       } else {
-        const create = op === "create";
         checkVoice(await el("voices/" + voiceId(c.voice_id.trim())), c.model_id);
-        const result = await el(
-          create ? "convai/agents/create" : "convai/agents/" + id,
-          buildAgent(c, prefs.duration, create),
-          create ? "POST" : "PATCH",
-        );
-        if (create) id = result.agent_id;
-        const synced = (await el("convai/agents/" + id)).conversation_config;
+        const path = "convai/agents/" + id;
+        let remote = await el(path);
+        if (needsAgentUpdate(remote, c, prefs.duration)) {
+          await el(path, buildAgent(c, prefs.duration, false), "PATCH");
+          remote = await el(path);
+        }
+        await checkAgentAvailability(remote);
+        const synced = remote.conversation_config;
         const live = synced.tts;
         const expected = brain(c.llm);
         if (synced.agent.prompt.llm !== expected.llm ||
           synced.agent.prompt.backup_llm_config?.order?.[0] !== expected.backup_llm_config.order[0]) {
-          if (!create) await q(db.from("ai_configs").update({ is_active: false }).eq("id", 1));
+          await q(db.from("ai_configs").update({ is_active: false }).eq("id", 1));
           throw Error("CRM: chưa xác nhận được mô hình chính và dự phòng trên ElevenLabs.");
         }
         if (live.model_id !== modelId(c.model_id) || live.voice_id !== c.voice_id.trim()) {
@@ -614,23 +671,13 @@ export async function POST(req, { params }) {
         documents,
         is_active: op !== "select",
       };
-      try {
-        if (op !== "save") {
-          await q(
-            db.from("ai_configs").update({ is_active: false }).eq("id", 1),
-          );
-        }
-        await storePrefs(db, { ...prefs, agent: id, enabled: op === "save" && prefs.enabled, model_id: modelId(c.model_id), llm: brain(c.llm).llm });
-        await q(db.from("ai_configs").upsert(row));
-      } catch (err) {
-        if (op === "create")
-          throw Error(
-            "CRM: đã tạo " +
-              id +
-              " nhưng chưa lưu được. Hãy tải lại danh sách và chọn Agent đó.",
-          );
-        throw err;
+      if (op !== "save") {
+        await q(
+          db.from("ai_configs").update({ is_active: false }).eq("id", 1),
+        );
       }
+      await storePrefs(db, { ...prefs, agent: id, enabled: op === "save" && prefs.enabled, model_id: modelId(c.model_id), llm: brain(c.llm).llm });
+      await q(db.from("ai_configs").upsert(row));
       return json({ id, config: { ...row, model_id: modelId(c.model_id), llm: brain(c.llm).llm } });
     }
     if (op === "call" || op === "direct") {
@@ -649,6 +696,7 @@ export async function POST(req, { params }) {
       )
         throw Error("CRM: chưa bật gọi hoặc thiếu cấu hình");
       const c = await q(db.from("customers").select().eq("id", b.id).single());
+      if (!direct) await checkAgentAvailability();
       const lid = await q(db.rpc("begin_call", { cid: b.id, manual: direct }));
       let sid;
       if (direct) {
@@ -674,7 +722,7 @@ export async function POST(req, { params }) {
           to_number: c.phone,
           async: true,
           conversation_initiation_client_data: {
-            dynamic_variables: callVariables(c.name, c.note || "Không có"),
+            dynamic_variables: callVariables(c.name, customerFields(c).note || "Không có"),
           },
         });
         sid = r.conversation_id;
