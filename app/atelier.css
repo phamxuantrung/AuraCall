@@ -1,0 +1,132 @@
+.atelier {
+  --forest: #165948;
+  --edge: #dfe6e1;
+  --muted: #62746e;
+  scroll-margin-top: 20px;
+  color: #19332d;
+}
+body:has(.atelier) { background: #f4f6f4 }
+.atelier .mobileSync {display:none}
+.micHeading {display:flex;align-items:center;gap:9px;padding-top:8px}
+.atelier .coaching .brainChoices strong {font-size:15px;letter-spacing:-.02em}
+.atelier .coaching .brainChoices small {padding:4px 9px;border-radius:20px}
+.atelier .brainChoices [aria-pressed=true] small {background:#d9eee4;color:#16614f}
+.atelier > footer { gap: 9px; padding: 8px 0 22px }
+.studioTitle h1 { font-size: 32px; letter-spacing: -.045em; margin: 0; line-height: 1.25 }
+.studioTitle p,.atelier .sectionLine p { color: var(--muted); margin: 5px 0 0; font-size: 14px }
+.atelier .studioTabs {
+  display: flex; gap: 12px; margin-bottom: 22px; border-bottom: 1px solid #d4ddd7;
+}
+.atelier .studioTabs button {
+  color: #61726c; background: none; padding: 14px 17px; border-radius: 0; gap: 9px;
+  border: 0; border-bottom: 3px solid transparent; margin-bottom: -1px; font-size: 15px;
+  box-shadow: none; transition: color .15s, border-color .15s;
+}
+.atelier .studioTabs button:is([aria-pressed=true],:hover) { color: var(--red); border-bottom-color: currentColor }
+.studioTabs small { font-size: 11px; border-radius: 7px; padding: 2px 6px; background: #e3eae6 }
+.studioTabs [aria-pressed=true] small {background:#ffe5d9}
+.atelier .workbench { gap: 24px; grid-template-columns: minmax(0,1fr) 332px }
+.atelier .editor, .atelier .identity, .atelier .syncBox {
+  background: white; border: 1px solid var(--edge); border-radius: 20px;
+  box-shadow: 0 3px 6px #10291c04, 0 12px 36px #10291c04;
+}
+.atelier :is(button,input,select,textarea,.btn):focus-visible { outline: 3px solid #76b7a8; outline-offset: 2px }
+.atelier .editor fieldset { padding: 26px 30px; gap: 20px; grid-template-columns: minmax(0,1fr) }
+.atelier .editor h2,.atelier .syncBox h2 { margin: 0; font-size: 19px; font-weight: 790; letter-spacing: -.035em }
+.atelier .sectionLine,.atelier .filterCases,.atelier .voiceFields { display: flex; gap: 16px; align-items: center; justify-content: space-between }
+.atelier .sectionLine button,.atelier .filterCases button { flex-shrink: 0; color: var(--forest); background:#eff7f3; border-color:#d7ebe1 }
+.atelier .voiceFields { display: grid; grid-template-columns: 1fr 2fr }
+.atelier .voiceFields label,.atelier .knobs label { min-width: 0; margin: 0 }
+.atelier .editor label { font-size: 13px; font-weight: 750 }
+.atelier .editor :is(input:not([type=range]),textarea,select) { font-size: 14px; font-weight: 500; border: 1px solid #d7e1db; border-radius: 10px; color:#203f36; background-color: white; padding: 12px }
+.atelier .listen { background:#f3f6f5; height: auto; min-height: 64px; padding: 6px 16px; gap:24px }
+.sampleLabel { display:flex; align-items:center; gap:8px; color:#335f51; font-size:13px }
+.atelier audio { max-width:100%; height:44px }
+.atelier .listenPreview { background: #174e40; border-radius: 11px; min-height: 45px }
+.atelier .tunePanel { display:grid; gap:16px; padding-top: 4px }
+.atelier .tunePanel h2 { font-size:16px }
+.knobs { display:grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap:24px }
+.knobs b { color:var(--forest); font-variant-numeric:tabular-nums; padding:1px 6px; border-radius:6px; background:#eaf5ef }
+.atelier .knobs input[type=range] { appearance:none; outline-offset:5px; cursor:pointer; border:0; border-radius:9px; padding:0; margin:16px 0 10px; height:5px; width:100%; background:linear-gradient(to right,#22755f var(--percent),#e4ebe7 var(--percent)) }
+.knobs input::-webkit-slider-thumb { appearance:none; width:16px; height:16px; background:white; border:3px solid #206f59; border-radius:50%; box-shadow:0 2px 4px #14332d30 }
+.atelier .editor footer { padding: 16px 28px; background:#fafcfb }
+.atelier .editor summary { color:#33554b }
+.atelier .identity { overflow:hidden; min-width:0 }
+.signature { background:linear-gradient(115deg,#103e35,#1d6154); color:white; position:relative; isolation:isolate; padding:22px 23px 60px; overflow:hidden }
+.signature>svg { position:absolute; bottom:-32px; left:0; width:100%; height:117px; z-index:-1 }
+.signature span { font-size:12px; font-weight:700; display:flex; align-items:center; gap:8px; color:#bee4d9 }
+.signature h2 { font-size:27px; margin-top:6px; color:white; overflow-wrap:anywhere; letter-spacing:-.03em }
+.identity dl { padding:13px 22px; margin:0 }
+.identity dl div,.identity dt { display:flex; align-items:center; gap:9px }
+.identity dl div { justify-content:space-between; padding:9px 0; font-size:13px }
+.identity dt { color:#60756d; flex-shrink:0 }
+.identity dd {text-align:right; font-weight:750; overflow-wrap:anywhere}
+.identity dt svg {width:15px;color:#709185}
+.atelier .studioSide { min-width:0; grid-template-columns:minmax(0,1fr) }
+.atelier .syncBox { padding:22px; gap:12px }
+.atelier .syncBox h2 {font-size:16px;color:#16614f}
+.atelier .syncBox p {font-size:13px;color:var(--muted)}
+.atelier .syncBox summary {font-size:13px}
+.atelier .coaching {gap:18px;grid-template-columns:minmax(0,1fr)}
+.atelier .coaching .brainChoices {gap:16px}
+.atelier .brainChoices button {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.atelier .brainChoices small {font-size:12px}
+.atelier .bookShelf {padding:20px;background:#f6f9f7;border-color:var(--edge)}
+.atelier .bookShelf header {position:static;box-shadow:none}
+.atelier .bookShelf h2 {font-size:17px}
+.atelier .bookShelf p,.atelier .scenarioList p,.atelier .coaching>p {color:var(--muted);font-size:13px}
+.atelier .scenarioList {display:grid;gap:15px;grid-template-columns:minmax(0,1fr)}
+.atelier .scenarioList .caseList {max-height:510px;border:1px solid var(--edge);border-radius:12px;scrollbar-width:thin}
+.atelier .caseList details {padding:0 16px}
+.atelier .caseList details:first-child {border:0}
+.atelier .caseList details[open] {background:#f6faf8;padding-bottom:18px}
+.atelier .caseList summary {display:flex;align-items:center;gap:12px;padding:14px 0;overflow-wrap:anywhere}
+.atelier .caseList summary span {background:#e9f1ed;color:var(--forest);font-size:12px;padding:4px 7px;border-radius:7px}
+.atelier .caseList summary:after {content:"+";margin-left:auto;font-size:18px;color:var(--muted)}
+.atelier .caseList details[open] summary:after {content:"−"}
+.atelier .caseList button {color:#a53b29}
+.atelier .docShelf {display:grid;justify-items:center;gap:16px;background:#f7fbf9;border:1px dashed #a4c2b6;padding:32px 16px;border-radius:16px}
+.docShelf>div {width:100%;overflow-wrap:anywhere}
+.emptyDocs {display:grid;justify-items:center;gap:9px;color:var(--muted);text-align:center}
+.emptyDocs>svg {width:44px;height:44px;color:#29745d;stroke-width:1.3}
+.atelier .editor fieldset>.panel {border-color:var(--edge);background:#f8fbfa;box-shadow:none}
+.atelier .editor .quote {font-size:15px;line-height:1.75;background:#f5f7f5;border-left:3px solid #609d86}
+@media(max-width:1000px){
+  .atelier .workbench {grid-template-columns:minmax(0,1fr) 280px;gap:16px}
+  .atelier .knobs {grid-template-columns:1fr;gap:10px}
+  .atelier .studioTabs {gap:4px}
+  .atelier .studioTabs button {padding:13px 9px}
+}
+@media(max-width:850px){
+  .atelier .mobileSync {display:flex;align-items:center;justify-content:space-between;position:sticky;top:6px;z-index:4;padding:8px 12px;border:1px solid #edddc9;background:#fff9ee;color:#7b431e;margin-bottom:14px;border-radius:14px;font-size:12px;box-shadow:0 3px 15px #172f2610}
+  .atelier .mobileSync button {font-size:12px;padding:10px}
+  .atelier .workbench {grid-template-columns:minmax(0,1fr)}
+  .atelier .studioSide {position:static}
+  .atelier .studioTabs {display:grid; grid-template-columns:repeat(5,1fr);gap:0}
+  .atelier .studioTabs button {padding:11px 0;font-size:12px;flex-direction:column;gap:5px;white-space:normal}
+  .atelier .studioTabs small {display:none}
+  .atelier .studioTitle {width:100%}
+  .atelier .studioTitle h1 {font-size:26px}
+  .atelier > footer select {flex:1;min-width:0}
+  .atelier .editor fieldset {padding:20px;gap:16px}
+  .atelier .editor footer {padding:14px}
+  .atelier .syncBox:has(button:not(.light)) {order:-1}
+}
+@media(max-width:600px){
+  body:has(.atelier) header:has(+main) {display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:12px 15px}
+  body:has(.atelier) header:has(+main)>:first-child {grid-column:1/3}
+  body:has(.atelier) header:has(+main)>button:last-child {grid-area:1/3;justify-self:end}
+  body:has(.atelier) header:has(+main)>button {margin:0;padding:8px 2px;font-size:12px;gap:5px}
+  .atelier .coaching .brainChoices strong {font-size:12px}
+  .atelier .voiceFields {grid-template-columns:minmax(0,1fr)}
+  .atelier .sectionLine,.atelier .listen,.atelier .filterCases {align-items:stretch;flex-direction:column;gap:10px}
+  .atelier .listen {padding:12px;gap:4px}
+  .atelier .listen audio {width:100%;flex:none}
+  .atelier .studioTabs button {font-size:11px;letter-spacing:-.02em}
+  .atelier .editor fieldset {padding:16px}
+  .atelier .coaching .brainChoices {gap:8px}
+  .atelier .brainChoices strong {font-size:12px}
+  .atelier .bookShelf {padding:13px}
+  .atelier .bookShelf header {flex-wrap:wrap}
+  .atelier .editor :is(input:not([type=range]),textarea,select) {font-size:16px}
+}
