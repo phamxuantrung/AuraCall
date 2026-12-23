@@ -1,3 +1,4 @@
+import { pbxHeaders, findPbxCall } from "../../pbx.js";
 import { cookies } from "next/headers";
 import { libraryQuery, voiceId, sampleBody } from "../../voices";
 import { issue, verify, ttl } from "../../session";
@@ -7,13 +8,14 @@ import { training, checkVoice, legacy, modelId } from "../../models";
 import { brain, deep } from "../../brain";
 import { books } from "../../book-store";
 import { unanswered } from "../../call-result";
+import { syncDuration } from "../../agent";
 import { validate } from "../../options";
 import { createClient } from "@supabase/supabase-js";
 import { customerFields, customerNote, deletionIds } from "../../customers.js";
 import { readFolders, writeFolders } from "../../customer-folders.js";
 import { dialTarget, extensionSettings } from "../../callio-phone.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { phone, classify, statuses } from "../../core";
+import { isFinalConversation, phone, editedPhone, classify, statuses } from "../../core";
 const e = process.env,
   json = (v, status = 200) => Response.json(v, { status });
 function same(a, b) {
@@ -21,6 +23,32 @@ function same(a, b) {
     Buffer.byteLength(a) === Buffer.byteLength(b) &&
     timingSafeEqual(Buffer.from(a), Buffer.from(b))
   );
+}
+// Older installations restrict lead_status to the original six values.
+// Bind a compatibility marker to the call counter so a later call supersedes it.
+function unpack(c) {
+  const mark = /^\[AuraCall:(6|7):(\d+)\]\n/.exec(c.note || "");
+  if (!mark) return c;
+  const valid = Number(mark[2]) === c.call_count && c.lead_status === statuses[mark[1]==="6"?4:5];
+  return {...c,note:c.note.slice(mark[0].length),lead_status:valid?statuses[mark[1]]:c.lead_status};
+}
+function legacyStatus(status) {
+  return status===statuses[6]?statuses[4]:status===statuses[7]?statuses[5]:status;
+}
+async function saveStatus(db,c,patch) {
+  const update = async data => {
+    const result = await db.from("customers").update(data).eq("id",c.id).eq("phone",c.phone)
+    .eq("lead_status",c.lead_status).eq("call_count",c.call_count)
+    .select().single();
+    if (result.error?.code==="23505") throw Error("CRM: Số điện thoại này đã có trong danh sách khách hàng.");
+    return result;
+  };
+  const status = patch.lead_status;
+  const note = Object.hasOwn(patch,"note") ? patch.note : unpack(c).note;
+  const result = await update(unpack(c).note !== c.note ? {...patch,note} : patch);
+  if (result.error?.code !== "23514" || legacyStatus(status)===status) return q(result);
+  return q(update({...patch,lead_status:legacyStatus(status),
+    note:"[AuraCall:"+statuses.indexOf(status)+":"+(patch.call_count??c.call_count)+"]\n"+(note||"")}));
 }
 async function q(x) {
   const { data, error } = await x;
@@ -67,6 +95,25 @@ async function el(path, body, method = body ? "POST" : "GET", version = "v1") {
         headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store" },
       })
     : r.json();
+}
+async function finishResult(db,sid,d,type,audio) {
+  const args = {sid,...classify(d,type),audio};
+  const code = Number(d.metadata?.error?.code);
+  if (type==="call_initiation_failure" && Number.isInteger(code) && code>=400 && code<700)
+    args.summary = "SIP "+code+" · Không kết nối được cuộc gọi.";
+  const result = await db.rpc("finish_call",args);
+  if (result.error?.code==="23514" && legacyStatus(args.outcome)!==args.outcome) {
+    const log = await q(db.from("call_logs").select("customer_id").eq("call_sid",sid).single());
+    const c = await q(db.from("customers").select().eq("id",log.customer_id).single());
+    if (c.lead_status!==statuses[1]) return true;
+    const base = legacyStatus(args.outcome);
+    await q(db.rpc("finish_call",{...args,outcome:base}));
+    await q(db.from("call_logs").update({call_outcome:args.outcome}).eq("call_sid",sid).eq("call_outcome",base));
+    await saveStatus(db,{...c,lead_status:base},{lead_status:args.outcome});
+    return true;
+  }
+  const ok = await q(result);
+  return ok;
 }
 export async function POST(req, { params }) {
   try {
@@ -118,18 +165,8 @@ export async function POST(req, { params }) {
       const id = d.conversation_id;
       if (!id) throw Error();
       const sid = op === "callio" ? "direct-" + id : id;
-      const ok = await q(
-        db.rpc("finish_call", {
-          sid,
-          ...classify(d),
-          audio:
-            op === "callio"
-              ? /^https:\/\//.test(d.recording_url)
-                ? d.recording_url
-                : null
-              : "/audio/" + id,
-        }),
-      );
+      const audio = op==="callio" ? (/^https:\/\//.test(d.recording_url) ? d.recording_url : null) : "/audio/"+id;
+      const ok = await finishResult(db,sid,d,event.type,audio);
       return json({ ok }, ok ? 200 : 503);
     }
     const jar = await cookies();
@@ -170,25 +207,30 @@ export async function POST(req, { params }) {
     if (op === "playbooks") return json(await books(db, b));
     if (op === "dial-extension" || op === "extension-log") {
       if (!trusted || !verify(jar.get(name)?.value, e)) return deny();
-      const c = await q(db.from("customers").select("id,phone,consent,lead_status,call_count")
+      const lookup = q(db.from("customers").select("id,phone,consent,lead_status,call_count,note")
         .eq("id", b.id).single());
-      if (op === "dial-extension") {
-        const prefs = await readPrefs(db, e);
+      if (op !== "extension-log") {
+        const [c,prefs,pending] = await Promise.all([
+          lookup, readPrefs(db,e),
+          q(db.from("call_logs").select("id").is("call_outcome", null).limit(1)),
+        ]);
         const number = dialTarget(c, b.phone, prefs.enabled);
-        if ((await q(db.from("call_logs").select("id").is("call_outcome", null).limit(1))).length)
+        if (pending.length)
           throw Error("CRM: Đang có cuộc gọi khác.");
         return json({ ...extensionSettings(e), number });
       }
+      const c = await lookup;
       if (!Number.isInteger(b.seconds) || b.seconds < 0 || b.seconds > 86400 ||
           !/^[a-f0-9-]{36}$/.test(b.eventId) || typeof b.connected !== "boolean" || c.phone !== b.phone)
         throw Error("CRM: Thông tin cuộc gọi không hợp lệ.");
       const recorded = await q(db.from("call_logs").upsert({
         id: b.eventId, customer_id: c.id, call_sid: "manual-" + b.eventId,
-        duration: b.seconds, call_outcome: b.connected ? "Callio · Đã kết nối" : "Callio · Chưa kết nối",
+        duration: b.seconds, call_outcome: b.connected ? "Callio · Đã kết nối" : statuses[6],
       }, { onConflict: "id", ignoreDuplicates: true }).select("id"));
-      if (recorded.length) await q(db.from("customers").update({
+      if (recorded.length && c.lead_status!==statuses[1]) await saveStatus(db,c,{
+        lead_status: !b.connected && [0,4,6].includes(statuses.indexOf(unpack(c).lead_status)) ? statuses[6] : b.connected && [0,6].includes(statuses.indexOf(unpack(c).lead_status)) ? statuses[4] : unpack(c).lead_status,
         call_count: c.call_count + 1, last_call_at: new Date().toISOString(),
-      }).eq("id", c.id).eq("call_count", c.call_count));
+      });
       return json(true);
     }
     if (op === "customer-folders") return json({ id: await writeFolders(db, b) });
@@ -270,7 +312,8 @@ export async function POST(req, { params }) {
     }
     if (op === "settings") {
       const next = validate({ ...b, agent: prefs.agent, model_id: prefs.model_id, llm: prefs.llm });
-      if (next.agent !== prefs.agent || next.duration !== prefs.duration) {
+      const local = await q(db.from("ai_configs").select().eq("id",1).maybeSingle());
+      if (prefs.agent && local && (next.duration !== prefs.duration || !local.is_active)) {
         const pending = await q(
           db.from("call_logs").select("id").is("call_outcome", null).limit(1),
         );
@@ -278,7 +321,15 @@ export async function POST(req, { params }) {
           throw Error(
             "CRM: hãy chờ cuộc gọi kết thúc trước khi đổi agent hoặc thời lượng",
           );
-        await q(db.from("ai_configs").update({ is_active: false }).eq("id", 1));
+        if (local.is_active)
+          await q(db.from("ai_configs").update({ is_active: false }).eq("id", 1));
+        const remote = await syncDuration(el, "convai/agents/" + prefs.agent, next.duration);
+        await checkAgentAvailability(remote);
+        const draft = { ...local, agent_name: remote.name, llm: prefs.llm || deep, model_id: prefs.model_id || legacy };
+        const matched = !needsAgentUpdate(remote, draft, next.duration);
+        const saved = await storePrefs(db, next);
+        await q(db.from("ai_configs").update({ agent_name: remote.name, is_active: matched }).eq("id",1));
+        return json(saved);
       }
       return json(await storePrefs(db, next));
     }
@@ -297,7 +348,8 @@ export async function POST(req, { params }) {
         throw Error("CRM: ElevenLabs đang chặn trợ lý " + agent.name +
           " theo kiểm tra an toàn. Kiểm tra trong ElevenLabs → Agents hoặc liên hệ hỗ trợ ElevenLabs để yêu cầu xem xét.");
     }
-    if (op === "try-pbx") {
+    if (op === "try-pbx" || op === "call") {
+      const crm = op === "call";
       if (
         process.platform !== "win32" ||
         !trusted ||
@@ -308,10 +360,14 @@ export async function POST(req, { params }) {
         b.confirm !== true
       )
         return deny();
-      const number = phone(b.number);
+      if (crm && !prefs.enabled) throw Error("CRM: Bật gọi khách hàng trong Cài đặt.");
+      const customer = crm ? await q(db.from("customers").select("id,phone,name,consent,lead_status").eq("id",b.id).single()) : null;
+      if (crm && (!customer.consent || b.phone!==customer.phone || ![statuses[0],statuses[4],statuses[6]].includes(customer.lead_status)))
+        throw Error("CRM: Kiểm tra lại số và quyền gọi khách hàng.");
+      const number = phone(crm ? customer.phone : b.number);
       if (
         !number ||
-        b.agent !== prefs.agent ||
+        (!crm && b.agent !== prefs.agent) ||
         !prefs.agent ||
         !(await config())?.is_active
       )
@@ -321,6 +377,7 @@ export async function POST(req, { params }) {
         "convai/phone-numbers/" + (e.PBX_PHONE_ID || prefs.phone),
       );
       if (
+        trunk.phone_number !== e.PBX_NUMBER ||
         trunk.assigned_agent?.agent_id !== prefs.agent ||
         !trunk.inbound_trunk?.has_auth_credentials
       )
@@ -333,12 +390,17 @@ export async function POST(req, { params }) {
         ).length
       )
         throw Error("CRM: đang có cuộc gọi");
-      if (
+      const savedAuth = typeof b.ha1==="string" && /^[a-f0-9]{32}$/.test(b.ha1);
+      if (!savedAuth && (
         typeof b.password !== "string" ||
         !/^[a-zA-Z0-9_@.!%+=-]{1,128}$/.test(b.password)
-      )
+      ))
         throw Error("CRM: kiểm tra mật khẩu nhánh và khoảng trắng");
       const { spawn } = await import("node:child_process");
+      const lid = crm ? await q(db.rpc("begin_call",{cid:customer.id,manual:false})) : null;
+      const sid = lid && "pbx-"+lid;
+      if (lid) await q(db.from("call_logs").update({call_sid:sid}).eq("id",lid).select("id").single());
+      let linked=false;
       const message = await new Promise((resolve, reject) => {
         const job = spawn(
           "C:\\Windows\\System32\\wsl.exe",
@@ -350,16 +412,17 @@ export async function POST(req, { params }) {
             "--exec",
             "bash",
             process.cwd().replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, drive) => "/mnt/" + drive.toLowerCase()) + "/asterisk/check.sh",
-            "bridge",
+            crm ? "crm" : "bridge",
           ],
           { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] },
         );
         let output = "";
         job.stdin.on("error", () => {});
-        job.on("error", () => reject(Error("CRM: không mở được WSL")));
+        job.on("error", () => resolve("Không mở được WSL."));
         job.stdout.on("data", (s) => (output += s));
         job.on("close", (code) => {
           const markers = output.split(/\r?\n/);
+          linked = markers.includes("Bridged") || markers.some(m=>m.startsWith("AURA_RTP=An:") && markers.includes("INVITE-200"));
           const error = markers.find((x) =>
             /^(SIP-\d{3}|Rejected|AuthError|TransportError|Timeout|ConfigError)$/.test(
               x,
@@ -379,8 +442,17 @@ export async function POST(req, { params }) {
                       : "Không khởi động được tuyến thử Asterisk.",
           );
         });
-        job.stdin.end(number.replace("+84", "0") + "\n" + b.password + "\n");
+        job.stdin.end((crm ? pbxHeaders(lid,customer.name) : "") + number.replace("+84", "0") + "\n" + prefs.duration + "\n" + (savedAuth ? "ha1="+b.ha1 : b.password) + "\n");
       });
+      if (crm) {
+        if (!linked) {
+          await finishResult(db,sid,{analysis:{transcript_summary:message}},"call_initiation_failure",null);
+          return json({sid,failure:message});
+        }
+        const waiting = "bridge-"+Date.now()+"-"+lid;
+        await q(db.from("call_logs").update({call_sid:waiting}).eq("id",lid).select("id").single());
+        return json({sid:waiting});
+      }
       return json({ message });
     }
     if (op === "test-status") {
@@ -449,6 +521,35 @@ export async function POST(req, { params }) {
       return json({ accepted: true, id: result.conversation_id });
     }
     if (op === "list") {
+      let syncWarning = "";
+      if (prefs.agent && e.ELEVENLABS_API_KEY) {
+        const pending = await q(db.from("call_logs").select("id,created_at,call_sid").is("call_outcome",null).limit(1));
+        const sid = pending[0]?.call_sid;
+        if (sid?.startsWith("bridge-")) {
+          const expired=Date.now()-Number(sid.split("-")[1])>90000;
+          try {
+            const d=await findPbxCall(el,prefs.agent,pending[0]);
+            if (d && isFinalConversation(d,d.conversation_id,prefs.agent)) {
+              await finishResult(db,sid,d,"post_call_transcription",d.has_audio?"/audio/"+d.conversation_id:null);
+            } else if (expired) {
+              await finishResult(db,sid,{analysis:{transcript_summary:"Cần đối soát lịch sử Asterisk và ElevenLabs."}},"unknown",null);
+            }
+          } catch {
+            syncWarning="Chưa đối soát được cuộc Asterisk. Kiểm tra lịch sử ElevenLabs.";
+            if (expired) await finishResult(db,sid,{analysis:{transcript_summary:syncWarning}},"unknown",null);
+          }
+        } else if (/^conv_[a-zA-Z0-9_-]+$/.test(sid)) {
+          try {
+            const d = await el("convai/conversations/"+sid);
+            if (isFinalConversation(d,sid,prefs.agent)) {
+              await finishResult(db,sid,d,d.status==="failed"?"call_initiation_failure":"post_call_transcription",
+                d.has_audio ? "/audio/"+sid : null);
+            }
+          } catch {
+            syncWarning = "Chưa lấy được kết quả từ ElevenLabs. CRM sẽ thử lại khi làm mới.";
+          }
+        }
+      }
       const { folders, members } = await readFolders(db);
       let rows = [];
       for (;;) {
@@ -464,14 +565,14 @@ export async function POST(req, { params }) {
         if (page.length < 500) break;
       }
       return json({
-        folders,
-        rows: rows.map(row => ({ ...customerFields(row), folder: members[row.id] || "" })),
+        folders, syncWarning,
+        rows: rows.map(row => ({ ...customerFields(unpack(row)), folder: members[row.id] || "" })),
         config: await config().then(c => c && ({ ...c, model_id: prefs.model_id || legacy, llm: prefs.llm || deep })),
         prefs,
         extension: { ext: e.PBX_EXTENSION, domain: e.PBX_HOST },
         connections: {
           "Khóa ElevenLabs": !!e.ELEVENLABS_API_KEY,
-          "Chữ ký webhook ElevenLabs": !!e.WEBHOOK_SECRET,
+          [e.WEBHOOK_SECRET ? "Chữ ký webhook ElevenLabs" : "Lấy kết quả AI khi mở CRM"]: !!e.ELEVENLABS_API_KEY,
           "Địa chỉ API Callio": !!e.CALLIO_URL,
           "Token webhook Callio": !!e.CALLIO_WEBHOOK_TOKEN,
         },
@@ -539,23 +640,16 @@ export async function POST(req, { params }) {
       }
       return json(added.length);
     }
-    if (op === "edit" && b.status !== statuses[1])
-      return json(
-        await q(
-          db
-            .from("customers")
-            .update({
-              note: customerNote(b),
-              consent: b.consent && b.status !== statuses[5],
-              lead_status: b.status,
-            })
-            .eq("id", b.id)
-            .neq("lead_status", statuses[1])
-            .neq("lead_status", statuses[5])
-            .select()
-            .single(),
-        ),
-      );
+    if (op === "edit" || op === "status") {
+      const c = await q(db.from("customers").select().eq("id",b.id).single());
+      if (!statuses.includes(b.status) || b.status===statuses[1] || c.lead_status===statuses[1] ||
+          b.previous!==unpack(c).lead_status || (b.count??b.call_count)!==c.call_count)
+        throw Error("CRM: Trạng thái đã thay đổi hoặc đang gọi. Hãy tải lại danh sách.");
+      const stop = [statuses[5],statuses[7]].includes(b.status);
+      await saveStatus(db,c,{lead_status:b.status,
+        ...(op==="edit"?{phone:editedPhone(b.phone,b.originalPhone,c.phone),note:customerNote(b),consent:!stop && b.consent===true}:stop?{consent:false}:{})});
+      return json(true);
+    }
     if (op === "audio" && /^[\w-]+$/.test(b.id))
       return await el("convai/conversations/" + b.id + "/audio");
     if (op === "token") {
@@ -679,57 +773,6 @@ export async function POST(req, { params }) {
       await storePrefs(db, { ...prefs, agent: id, enabled: op === "save" && prefs.enabled, model_id: modelId(c.model_id), llm: brain(c.llm).llm });
       await q(db.from("ai_configs").upsert(row));
       return json({ id, config: { ...row, model_id: modelId(c.model_id), llm: brain(c.llm).llm } });
-    }
-    if (op === "call" || op === "direct") {
-      const direct = op === "direct";
-      if (
-        !prefs.enabled ||
-        (direct
-          ? !e.CALLIO_URL?.startsWith("https://") ||
-            !e.CALLIO_WEBHOOK_TOKEN ||
-            !(prefs.body || e.CALLIO_BODY)?.includes("{{phone}}")
-          : !prefs.agent ||
-            !prefs.phone ||
-            !e.WEBHOOK_SECRET ||
-            !e.ELEVENLABS_API_KEY ||
-            !(await config())?.is_active)
-      )
-        throw Error("CRM: chưa bật gọi hoặc thiếu cấu hình");
-      const c = await q(db.from("customers").select().eq("id", b.id).single());
-      if (!direct) await checkAgentAvailability();
-      const lid = await q(db.rpc("begin_call", { cid: b.id, manual: direct }));
-      let sid;
-      if (direct) {
-        const r = await fetch(e.CALLIO_URL, {
-          redirect: "error",
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...JSON.parse(e.CALLIO_HEADERS || "{}"),
-          },
-          body: (prefs.body || e.CALLIO_BODY).replaceAll("{{phone}}", c.phone),
-        });
-        if (r.ok) {
-          const id = prefs.path
-            .split(".")
-            .reduce((v, k) => v?.[k], await r.json());
-          if (id) sid = "direct-" + id;
-        }
-      } else {
-        const r = await el("convai/sip-trunk/outbound-call", {
-          agent_id: prefs.agent,
-          agent_phone_number_id: prefs.phone,
-          to_number: c.phone,
-          async: true,
-          conversation_initiation_client_data: {
-            dynamic_variables: callVariables(c.name, customerFields(c).note || "Không có"),
-          },
-        });
-        sid = r.conversation_id;
-      }
-      if (!sid) throw Error("CRM: thiếu mã cuộc gọi, cần đối soát");
-      await q(db.from("call_logs").update({ call_sid: sid }).eq("id", lid));
-      return json({ sid });
     }
     throw Error();
   } catch (err) {

@@ -32,3 +32,20 @@ test("Địa chỉ tách khỏi ghi chú và tương thích mẫu cũ", () => {
   assert.deepEqual(customerFields({note: customerNote(row)}), row);
   assert.equal(customerNote({note: row.note}), row.note);
 });
+import { importPermission, prepareImport } from "../app/customers.js";
+test("AI calling defaults for approved lists respect individual exclusions and management mode", () => {
+  const row = { name: "Test", phone: "0900000000", address: "" };
+  assert.equal(prepareImport([row], true)[0].consent, true);
+  assert.equal(prepareImport([row], true, true)[0].consent, false);
+  assert.equal(prepareImport([{consent:true}], false)[0].consent, false);
+  assert.deepEqual(prepareImport([row, {consent:"Có"}, {consent:"Không"}, {consent:true,lead_status:"Từ chối"}], true).map(r=>r.consent), [false,true,false,false]);
+});
+test("Nhập danh sách đã đồng ý không ghi đè giá trị riêng của khách", () => {
+  assert.equal(importPermission({}, true), true);
+  assert.equal(importPermission({}, false), false);
+  assert.equal(customerKey("Đã đồng ý gọi AI"), "consent");
+  for (const consent of [false, "Không", "", "0"]) assert.equal(importPermission({consent}, true), false);
+  assert.equal(importPermission({consent:"Có"}, false), true);
+  assert.equal(importPermission({lead_status:"Từ chối / Sai số"}, true), false);
+  assert.equal(customerKey("Đã đồng ý nhận cuộc gọi"), "consent");
+});

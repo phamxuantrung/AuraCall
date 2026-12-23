@@ -121,14 +121,15 @@ export default function Preferences({ data, save }) {
             <AudioLines />
             ElevenLabs
           </h2>
-          <p>Trợ lý duy nhất · Trung</p>
+          <p>Trợ lý · {data.config?.agent_name || "Chưa kết nối"}</p>
           {field("phone", "Phone Number ID")}
           {field("duration", "Thời lượng tối đa (giây)", 30, 300)}
           <p>
-            Sau khi đổi Agent ID hoặc thời lượng, vào AI Studio để cập nhật kịch
-            bản và lưu đồng bộ.
+            Lưu một lần để áp dụng cho ElevenLabs và tuyến Asterisk từ cuộc gọi tiếp theo. Giới hạn từ 30 đến 300 giây.
           </p>
-          {!data.config?.is_active && <small>Chưa đồng bộ agent</small>}
+          <small>{v.duration !== original.duration ? "Chưa lưu thời lượng mới" : data.config?.is_active
+            ? "Đã đồng bộ · " + original.duration + " giây"
+            : "Chưa đồng bộ trợ lý. Lưu lại hoặc kiểm tra kịch bản trong AI Studio."}</small>
         </section>
         <section className="panel grid gap-4 content-start">
           <h2>
@@ -142,29 +143,13 @@ export default function Preferences({ data, save }) {
                 <input type="password" name="extensionPassword" autoComplete="off"
                   placeholder={saved ? "Đã lưu · Nhập để thay đổi" : "Nhập một lần rồi lưu cài đặt"} />
               </label>
-              <small>Trình duyệt này lưu mã có thể dùng để gọi. Chỉ lưu trên máy cá nhân.</small>
+              <small>Dùng chung cho gọi trực tiếp, gọi thử và chiến dịch AI qua Asterisk. Mã xác thực được lưu trên trình duyệt này. Chỉ lưu trên máy cá nhân.</small>
               {saved && <button type="button" className="light" disabled={busy}
                 onClick={e => updateLogin(e.currentTarget.form.elements.extensionPassword, true)}>
                 Xóa thông tin Callio trên máy này
               </button>}
             </>
           )}
-          <details><summary>API Callio riêng (không cần cho máy nhánh)</summary>
-          {field("path", "Đường dẫn ID trong phản hồi")}
-          <label>
-            Mẫu JSON gửi đi
-            <textarea
-              value={v.body}
-              placeholder={'{"phone":"{{phone}}"}'}
-              onChange={(e) => set({ ...v, body: e.target.value })}
-            />
-          </label>
-          <p>
-            Dùng {"{{phone}}"} cho số khách. Để trống nếu chưa dùng Callio. Chỉ
-            điền trường nghiệp vụ theo mẫu nhà cung cấp, không nhập khóa hoặc
-            mật khẩu.
-          </p>
-          </details>
         </section>
         <section className="panel grid gap-4 content-start">
           <h2>

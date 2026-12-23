@@ -1,11 +1,18 @@
 import { phone, statuses } from "./core.js";
 
-export function canDial(c) {
-  return (
-    [0, 2, 3, 4].some((i) => statuses[i] === c?.lead_status)
-  );
+// Let JsSIP send the audio offer once STUN has found a usable public route.
+// For host-only candidates leave gathering to the browser.
+export function earlyAudioRoute({candidate, ready}) {
+  if (candidate?.protocol !== "udp" || !["srflx","relay"].includes(candidate.type)) return;
+  if (candidate.component && candidate.component !== "rtp") return;
+  ready();
 }
 
+export function canDial(c) {
+  return (
+    [0, 2, 3, 4, 6].some((i) => statuses[i] === c?.lead_status)
+  );
+}
 export function dialTarget(c, requested, enabled) {
   if (!enabled) throw Error("CRM: Chưa bật gọi khách hàng trong Cài đặt.");
   if (!canDial(c) || !phone(c.phone) || c.phone !== requested)

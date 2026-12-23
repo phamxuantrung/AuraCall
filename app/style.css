@@ -1011,6 +1011,18 @@ body:has(.crm) { background:#f4f7f6; --line:#dfe7e4; --ink:#16352e; --muted:#607
 .clientState .status {font-size:11.5px;line-height:1.45;white-space:nowrap;gap:5px;border-radius:20px;}
 .clientState .s0 {color:#586b76;background:#eef2f5}
 .clientState .s5 {color:#a14245;background:#ffeded}
+.clientState button.stateToggle{width:auto;min-height:28px;height:auto;border:0;padding:5px 8px;box-shadow:none;letter-spacing:0}
+.clientState .stateToggle svg{color:inherit;opacity:.8;height:13px;transition:transform .15s}
+.stateToggle:has(+ :popover-open) svg{transform:rotate(180deg)}
+.clientState .stateToggle:is(:hover,:focus-visible,:has(+ :popover-open)){outline:2px solid #15806530;outline-offset:1px}
+:is(.clientState,.listChoice) .stateMenu{position:fixed;inset:auto;margin:0;width:min(224px,95vw);padding:6px;border:1px solid #dde8e4;border-radius:15px;background:white;box-shadow:0 10px 36px #112f2824,0 2px 6px #112f280a;overflow:auto;overscroll-behavior:contain}
+:is(.clientState,.listChoice) .stateMenu button{display:flex;align-items:center;justify-content:start;width:100%;height:36px;gap:10px;padding:0 11px;background:white;color:#334640;border:0;border-radius:9px;font-size:13px;font-weight:550;box-shadow:none;white-space:nowrap}
+.stateMenu i{width:8px;height:8px;border-radius:50%}
+:is(.clientState,.listChoice) .stateMenu button:enabled:is(:hover,:focus-visible){background:#f1f6f4;outline:none}
+:is(.clientState,.listChoice) .stateMenu button[aria-checked=true]{background:#e3f4ee;color:#10624d;font-weight:750}
+:is(.clientState,.listChoice) .stateMenu svg{margin-left:auto;color:#12815d;width:16px;height:16px}
+.clientState .s6{background:#fff1d4;color:#894700}
+.clientState .s7{background:#efeafa;color:#62458b}
 .times {text-align:center;font-variant-numeric:tabular-nums;}
 .clientActions {display:flex;justify-content:center;gap:5px;}
 .clientActions button {height:30px;padding:0 7px;gap:4px;font-size:12px;}
@@ -1049,8 +1061,8 @@ body:has(.crm) { background:#f4f7f6; --line:#dfe7e4; --ink:#16352e; --muted:#607
  .recordHead span {display:none}
  .recordHead label {display:flex;gap:9px;padding-left:10px;font-size:12px}
  .recordHead label::after {content:"Chọn trang này"}
- .directoryTools .listChoice select {font-size:12px;padding-left:8px;padding-right:0}
- .directoryTools .listChoice svg {display:none}
+ .directoryTools .listChoice .choiceTrigger {font-size:12px;padding:0 8px}
+ .directoryTools .listChoice .choiceTrigger > svg:first-child {display:none}
  .clientRow,.withAddress .clientRow {grid-template-rows:auto auto auto;min-height:0}
  .tickCell {grid-row:1/3}
  .clientName {grid-area:1/2}
@@ -1166,3 +1178,42 @@ body:has(> .crm > .directory) > .appNav { flex:none; }
 .extensionCall form button[type=submit] {width:100%;background:#12654f}
 .extensionCall .endCall {background:#b1332a}
 .extensionCall [role=status]:not(:empty) {font-weight:750;color:#125940}
+
+.directoryTools .listChoice{min-width:0}
+.directoryTools .choiceTrigger{width:100%;display:flex;align-items:center;gap:8px;height:36px;background:white;color:#28473f;border:1px solid #dce4e1;border-radius:9px;font-size:13px;font-weight:600;box-shadow:none;padding:0 10px}
+.choiceTrigger span{flex:1;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.choiceTrigger svg{width:16px;height:16px;flex:none;color:#66837b;transition:transform .15s}
+.directoryTools .choiceTrigger:is(:hover,:focus-visible,:has(+ :popover-open)){border-color:#74b59e;outline:none;box-shadow:0 0 0 3px #19805e10}
+.choiceTrigger:has(+ :popover-open) svg:last-child{transform:rotate(180deg)}
+.directoryTools .listChoice .stateMenu.sort{width:min(172px,95vw)}
+
+.crmTitle button.backFolder{padding:0;width:36px;height:36px;min-height:36px;border-radius:11px;color:#295b50}
+.crm .crmTitle .folderHeading{display:flex;align-items:center;gap:12px;min-width:0}
+.crm .crmTitle .folderHeading h1{margin:0;font-size:24px;letter-spacing:-.7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crm:has(.directory) .crmTitle .folderHeading p,.crm .crmTitle .folderHeading p{display:inline-flex;flex:none;margin:0;background:#e3efe9;color:#376456;border-radius:20px;padding:4px 10px;font-weight:650;font-size:12px}
+dialog.pbxBox{margin:auto;width:min(430px,calc(100vw - 28px));padding:0;border:none;border-radius:22px;color:#153c32;background:white;box-shadow:0 28px 80px #09291f35;max-height:92dvh;overflow:auto}
+.pbxBox::backdrop{background:#0b251f66;backdrop-filter:blur(3px)}
+.pbxBox form{padding:24px;display:grid;gap:17px;grid-template-columns:minmax(0,1fr)}
+.pbxTop,.pbxMeta,.pbxMeta span,.pbxSaved,.pbxActions{display:flex;align-items:center;gap:9px}
+.pbxTop h2{font-size:18px;font-weight:800;letter-spacing:-.45px;margin:0}
+.pbxTop>span,.pbxTop button{display:grid;place-items:center;border-radius:10px;background:#e4f3ed;color:#13664d;width:34px;height:34px;min-height:0;padding:0;border:0}
+.pbxTop button{margin-left:auto;color:#60786f;background:#f5f7f6}
+.pbxPerson{display:grid;text-align:center;gap:3px;padding:19px 10px;border-radius:15px;background:#edf6f2;overflow-wrap:anywhere}
+.pbxPerson div{font-size:27px;font-weight:800;letter-spacing:.2px;font-variant-numeric:tabular-nums}
+.pbxMeta{justify-content:space-between;flex-wrap:wrap;font-size:13px;color:#46685e;font-weight:650}
+.pbxMeta span,.pbxSaved{gap:6px}
+.pbxSaved{color:#21684f;font-size:13px;border-top:1px solid #e7eeeb;padding-top:15px}
+.pbxBox input{width:100%;margin:7px 0 0}
+.pbxBox .pbxLink{padding:0;background:transparent;color:#156c54;border:0;min-height:0;height:auto;font-size:12px;margin-top:7px}
+.pbxInfo{display:flex;gap:9px;align-items:flex-start;background:#f5f7f7;color:#51655f;padding:13px;border-radius:12px;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.pbxInfo svg{margin-top:2px}
+.pbxInfo b{display:block;font-weight:800}
+.pbxInfo.busy{color:#225e77;background:#edf6fc}
+.pbxInfo.done{background:#e7f6ee;color:#15654a}
+.pbxInfo.error{background:#fff1ea;color:#a13819}
+.pbxInfo.busy svg{animation:pbxSpin 1s linear infinite}
+@keyframes pbxSpin{to{transform:rotate(360deg)}}
+.pbxActions:empty{display:none}
+.pbxActions button{flex:1;border-radius:11px;min-height:44px}
+.pbxActions button:not(.light){flex:2;background:#11644e;color:white}
+@media(max-width:520px){.pbxBox form{padding:18px;gap:14px}.pbxTop h2{font-size:16px}.pbxActions button{padding:0 9px}.crm .crmTitle .folderHeading{gap:7px}}

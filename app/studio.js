@@ -198,7 +198,7 @@ export default function Studio({
       )}
       <footer>
         <div className="studioTitle mr-auto"><h1>AI Studio</h1><p>Thiết lập, huấn luyện và thử giọng trợ lý</p></div>
-        <strong>{data.config?.agent_name || "Trung"}</strong>
+        <strong>{data.config?.agent_name || "Chưa chọn trợ lý"}</strong>
         <button
           className="light"
           title="Làm mới danh sách giọng"
@@ -451,7 +451,7 @@ export default function Studio({
                         ? "Bạn có thể gọi thử ngay bằng micro."
                         : current
                           ? "Lưu thay đổi lên ElevenLabs trước khi gọi thử."
-                          : "Chưa có kết nối với Trung."}
+                          : "Chưa kết nối trợ lý."}
             </p>
             {!ready && (
               <button

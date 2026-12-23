@@ -8,6 +8,22 @@ host=$(setting PBX_HOST)
 line=$(setting PBX_NUMBER)
 [[ "$ext" =~ ^[0-9]+$ && "$host" =~ ^[a-zA-Z0-9.-]+$ && "$line" =~ ^[+][0-9]+$ ]] || { echo ConfigError; exit 2; }
 mode=$1
+export LC_ALL=C.UTF-8
+crm=no
+if [[ "$mode" == validate && "${2:-}" == crm ]]; then
+  crm=yes
+  customer="Khách thử"
+  ref=0123456789abcdef0123456789abcdef
+fi
+if [[ "$mode" == crm ]]; then
+  crm=yes
+  mode=bridge
+  IFS= read -r ref
+  IFS= read -r customer
+  [[ "$ref" =~ ^[a-f0-9]{32}$ && "$customer" =~ ^[[:alnum:][:space:]-]+$ && ${#customer} -le 80 ]] || exit 2
+fi
+duration=60
+if [[ "$mode" == validate && -n "${3:-}" ]]; then duration=$3; fi
 bridge=no
 if [[ "$mode" == bridge || "$mode" == validate ]]; then
   bridge=$mode
@@ -15,11 +31,13 @@ if [[ "$mode" == bridge || "$mode" == validate ]]; then
   if [[ "$bridge" == bridge ]]; then
     mode=register
     IFS= read -r destination
+    IFS= read -r duration
     [[ "$destination" =~ ^0[35789][0-9]{8}$ ]] || exit 2
     exec 9>/run/auracall-bridge.lock
     flock -n 9 || exit 3
   fi
 fi
+[[ "$duration" =~ ^[1-9][0-9]{1,2}$ ]] && ((duration >= 30 && duration <= 300)) || exit 2
 [[ "$mode" == local || "$mode" == register ]] || exit 2
 [[ $EUID == 0 ]] || { echo "Run with sudo"; exit 1; }
 if ! command -v asterisk >/dev/null; then
@@ -109,9 +127,18 @@ if [[ "$mode" == register ]]; then
   cat >> "$d/pjsip.conf" <<EOF
 [callio-auth]
 type=auth
-auth_type=userpass
 username=$ext
+EOF
+  if [[ "$pass" == ha1=* ]]; then
+    [[ "$pass" =~ ^ha1=[a-f0-9]{32}$ ]] || exit 2
+    printf 'auth_type=md5\nrealm=%s\nmd5_cred=%s\n' "$host" "$(printf '%s' "$pass" | cut -c5-)" >> "$d/pjsip.conf"
+  else
+    cat >> "$d/pjsip.conf" <<EOF
+auth_type=userpass
 password=$pass
+EOF
+  fi
+  cat >> "$d/pjsip.conf" <<EOF
 [callio-check]
 type=registration
 transport=callio-tls
@@ -130,7 +157,7 @@ if [[ "$bridge" != no ]]; then
   key=$(cat /root/auracall-inbound.key)
   [[ "$key" =~ ^[0-9a-f]{48}$ ]] || exit 2
   if [[ "$bridge" == validate ]]; then
-    printf '[callio-auth]\ntype=auth\nauth_type=userpass\nusername=test\npassword=dummy\n' >> "$d/pjsip.conf"
+    printf '[callio-auth]\ntype=auth\nauth_type=md5\nusername=test\nrealm=%s\nmd5_cred=00000000000000000000000000000000\n' "$host" >> "$d/pjsip.conf"
   fi
   cat >>"$d/pjsip.conf" <<EOF
 [common](!)
@@ -191,7 +218,7 @@ dsp_drop_silence=no
 EOF
   cat >>"$d/extensions.conf" <<'EOF'
 [bridge-an]
-exten => s,1,Set(TIMEOUT(absolute)=75)
+exten => s,1,Set(TIMEOUT(absolute)=__SETUP_LIMIT__)
  same => n,Verbose(1,AURA_CALLIO_ANSWERED)
  same => n,Set(CHANNEL(hangup_handler_push)=media-report,s,1(Callio))
  same => n,PlayTones(!700/180)
@@ -204,10 +231,11 @@ exten => s,1,Set(TIMEOUT(absolute)=75)
 [aura-audio]
 ; Dial G sends caller to priority 1 and callee to priority 2.
 exten => s,1,Goto(caller)
- same => n,Set(TIMEOUT(absolute)=70)
+ same => n,Set(TIMEOUT(absolute)=__DURATION__)
  same => n,ConfBridge(801,aura_mix,aura_leg)
  same => n,Hangup()
- same => n(caller),ConfBridge(801,aura_mix,aura_caller)
+ same => n(caller),Set(TIMEOUT(absolute)=__DURATION__)
+ same => n,ConfBridge(801,aura_mix,aura_caller)
  same => n,Hangup()
 [ai-headers]
 exten => s,1,Set(CHANNEL(hangup_handler_push)=media-report,s,1(An))
@@ -249,7 +277,12 @@ exten => receive,1,Answer()
  same => n,Hangup()
 EOF
 fi
-if [[ "$bridge" != no ]]; then sed -i "s/__LINE__/$line/g" "$d/extensions.conf"; fi
+if [[ "$bridge" != no ]]; then
+  if [[ "$crm" == yes ]]; then
+    sed -i "s/X-Customer-Name)=Minh/X-Customer-Name)=$customer/;s/X-Note)=Test-tone-/X-Note)=CRM-$ref-tone-/" "$d/extensions.conf"
+  fi
+  sed -i "s/__LINE__/$line/g;s/__SETUP_LIMIT__/$((duration+20))/g;s/__DURATION__/$duration/g" "$d/extensions.conf"
+fi
 mkdir -p "$d/outgoing"
 chown -R asterisk:asterisk "$d"
 # Only persist numeric INVITE response codes and diagnostic markers, never SIP headers.
@@ -283,6 +316,8 @@ if [[ "$bridge" != no ]]; then
   cli 'pjsip show endpoint an-agent' | grep 'Endpoint:  an-agent '
   cli 'pjsip show endpoint callio-out' | grep 'Endpoint:  callio-out '
   cli 'dialplan show bridge-an' | grep 'sip.rtc.elevenlabs.io:5061;transport=tls'
+  [[ $(cli 'dialplan show aura-audio' | grep -Fc "TIMEOUT(absolute)=$duration)") -eq 2 ]]
+  echo "BridgeDuration=$duration"
   cli 'module show like res_srtp.so' | grep Running
   cli 'dialplan show media-report' | grep AURA_RTP
   cli 'module show like app_playtones' | grep Running
@@ -292,6 +327,13 @@ if [[ "$bridge" != no ]]; then
   cli 'module show like bridge_softmix.so' | grep Running
   cli 'module show like app_confbridge.so' | grep Running
   if [[ "$bridge" == validate ]]; then
+    if [[ "$crm" == yes ]]; then
+      cli 'pjsip show auth callio-auth' | grep -qi 'auth_type.*md5'
+      echo SavedLoginPassed
+      cli 'dialplan show ai-headers' | grep -F "CRM-$ref-tone-" >/dev/null
+      cli 'dialplan show ai-headers' | grep -F "$customer" >/dev/null
+      echo CrmHeadersPassed
+    fi
     cli 'module show like bridge_simple.so' | grep Running
     cli 'module show like res_timing_timerfd.so' | grep Running
     cli 'timing test 50'
@@ -333,7 +375,7 @@ if [[ "$mode" == register ]]; then
         cli 'pjsip set logger on' >/dev/null
         originate_once "PJSIP/callio-out/sip:$destination@$host:5061;transport=tls" bridge-an s
         : > /root/auracall-media-result
-        for j in {1..130}; do
+        for ((j=1; j<=duration+75; j++)); do
           read -r uptime _ < /proc/uptime
           printf 'TICK %s %s %s\n' "$j" "$EPOCHREALTIME" "$uptime" >> /root/auracall-media-result
           channels=$(cli 'core show channels concise')

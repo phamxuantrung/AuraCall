@@ -20,9 +20,20 @@ export function customerTemplate(book) {
 }
 
 const aliases = new Map([
+  ["da dong y goi ai", "consent"], ["dong y nhan cuoc goi", "consent"],
+  ["da dong y nhan cuoc goi", "consent"], ["trang thai", "lead_status"],
   ["ten", "name"], ["ho ten", "name"], ["ho va ten", "name"],
   ["sdt", "phone"], ["so dien thoai", "phone"], ["dia chi", "address"],
 ]);
+export function importPermission(row, approvedList) {
+  if (/không có nhu cầu|từ chối|sai số|không liên hệ|không gọi/i.test(row.lead_status || "")) return false;
+  if (!Object.hasOwn(row, "consent")) return approvedList === true;
+  return ["true","1","có","đồng ý"].includes(String(row.consent).trim().toLowerCase());
+}
+export function prepareImport(rows, approved, hasConsent = false) {
+  const listConsent = !hasConsent && !rows.some(row => Object.hasOwn(row, "consent"));
+  return rows.map(row => ({ ...row, consent: approved === true && importPermission(row, listConsent) }));
+}
 export function customerKey(key) {
   const raw = String(key ?? "").trim().toLowerCase();
   return aliases.get(raw.normalize("NFD").replace(/\p{M}/gu, "").replaceAll("đ", "d").replace(/\s+/g, " ")) || raw;

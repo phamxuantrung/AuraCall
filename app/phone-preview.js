@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { phone } from "./core";
+import { readLogin } from "./extension-login";
 export default function PhoneTest({ api, data, ready, lock, run, M, current }) {
   const agentName = data.config?.agent_name || "trợ lý";
   const [lines, L] = useState(null),
@@ -104,6 +105,7 @@ export default function PhoneTest({ api, data, ready, lock, run, M, current }) {
     });
   }
   const [pass, P] = useState("");
+  const ha1 = !data.demo && readLogin(data.extension);
   function tryPbx() {
     if (
       !confirm(
@@ -123,7 +125,7 @@ export default function PhoneTest({ api, data, ready, lock, run, M, current }) {
           (
             await api("try-pbx", {
               number,
-              password: pass,
+              ...(ha1 ? {ha1} : {password:pass.trim()}),
               agent: current,
               confirm: true,
             })
@@ -179,6 +181,8 @@ export default function PhoneTest({ api, data, ready, lock, run, M, current }) {
           </a>{" "}
           để thử qua Callio.
         </p>
+      ) : pbx && ha1 ? (
+        <p>Đang dùng máy nhánh {data.extension.ext} đã lưu trong Cài đặt.</p>
       ) : pbx ? (
         <label>
           Mật khẩu nhánh Callio
@@ -219,7 +223,7 @@ export default function PhoneTest({ api, data, ready, lock, run, M, current }) {
       <div className="flex gap-2 flex-wrap">
         {pbx ? (
           <button
-            disabled={!local || lock || !ready || !phone(number) || !pass}
+            disabled={!local || lock || !ready || !phone(number) || !(ha1 || pass.trim())}
             onClick={tryPbx}
           >
             Gọi thử qua Asterisk

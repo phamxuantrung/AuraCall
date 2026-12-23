@@ -1,7 +1,7 @@
 create table customers(
  id uuid primary key default gen_random_uuid(), name text not null, phone text unique not null check(phone ~ '^\+84[35789][0-9]{8}$'),
  age_group text, family_status text, note text, consent boolean not null default false,
- lead_status text not null default 'Chưa gọi' check(lead_status in ('Chưa gọi','Đang gọi','Khách nóng - Hẹn tư vấn','Khách nóng - Xin Zalo','Cần gọi lại','Từ chối / Sai số')),
+ lead_status text not null default 'Chưa gọi' check(lead_status in ('Chưa gọi','Đang gọi','Khách nóng - Hẹn tư vấn','Khách nóng - Xin Zalo','Cần gọi lại','Từ chối / Sai số','Máy bận (gọi thất bại)','Không có nhu cầu')),
  call_count integer default 0 not null,last_call_at timestamptz,created_at timestamptz default now());
 create table call_logs(
  id uuid primary key default gen_random_uuid(),customer_id uuid references customers not null,
@@ -20,7 +20,7 @@ create function begin_call(cid uuid, manual boolean default false) returns uuid 
 declare lid uuid;
 begin
  update customers set lead_status='Đang gọi',call_count=call_count+1,last_call_at=now()
- where id=cid and consent and (lead_status in ('Chưa gọi','Cần gọi lại') or (manual and lead_status like 'Khách nóng%'));
+ where id=cid and consent and (lead_status in ('Chưa gọi','Cần gọi lại','Máy bận (gọi thất bại)') or (manual and lead_status like 'Khách nóng%'));
  if not found then raise exception 'ineligible'; end if;
  insert into call_logs(customer_id) values(cid) returning id into lid;
  return lid;
@@ -32,7 +32,7 @@ begin
  update call_logs set call_outcome=outcome,duration=seconds,transcript=body,ai_summary=summary,next_action=action,recording_url=audio
  where call_sid=sid and call_outcome is null returning customer_id into cid;
  if not found then return exists(select from call_logs where call_sid=sid); end if;
- update customers set lead_status=outcome,consent=consent and outcome<>'Từ chối / Sai số' where id=cid;
+ update customers set lead_status=outcome,consent=consent and outcome not in ('Từ chối / Sai số','Không có nhu cầu') where id=cid;
  return true;
 end $$;
 revoke execute on function begin_call(uuid,boolean),finish_call(text,text,int,text,text,text,text) from public,anon,authenticated;

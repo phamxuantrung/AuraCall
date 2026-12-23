@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect } from "react";
+import { useId, useRef, useState, useEffect } from "react";
 import {
   Search,
   X,
@@ -8,6 +8,7 @@ import {
   Copy,
   Check,
   ChevronLeft,
+  ChevronDown,
   ChevronRight,
   ArrowUpDown,
   ListFilter,
@@ -18,6 +19,73 @@ import {
 } from "lucide-react";
 import { statuses as S } from "./core";
 import { canDial } from "./callio-phone";
+
+const sortLabels = {new:"Mới nhất",old:"Cũ nhất",name:"Tên A–Z",last:"Vừa gọi",calls:"Gọi nhiều"};
+const filterValues = ["Tất cả","Khách nóng",...S];
+function StatusPicker({ customer, disabled, change, value, kind }) {
+  const id = useId(), trigger = useRef(null);
+  const cleanup = useRef(null);
+  useEffect(()=>()=>cleanup.current?.(),[]);
+  const current = customer?.lead_status ?? value;
+  const sorting = kind === "sort";
+  const choices = sorting ? Object.keys(sortLabels) : customer ? S : filterValues;
+  const title = customer ? "Trạng thái của "+customer.name : sorting ? "Sắp xếp" : "Lọc trạng thái";
+  const Icon = sorting ? ArrowUpDown : ListFilter;
+  const label = s => sorting ? sortLabels[s] : s==="Tất cả" ? "Mọi trạng thái" : s.replace("Khách nóng - ", "");
+  function place(menu) {
+    const box = trigger.current.getBoundingClientRect();
+    const below = window.innerHeight - box.bottom;
+    const above = below < menu.scrollHeight + 16 && box.top > below;
+    Object.assign(menu.style, {
+      left: Math.max(8, Math.min(box.left, window.innerWidth - menu.offsetWidth - 8)) + "px",
+      top: above ? "auto" : box.bottom + 6 + "px",
+      bottom: above ? window.innerHeight - box.top + 6 + "px" : "auto",
+      maxHeight: Math.max(50, (above ? box.top : below) - 14) + "px",
+    });
+  }
+  function navigate(e) {
+    const items = [...e.currentTarget.querySelectorAll("button:enabled")];
+    const i = items.indexOf(document.activeElement);
+    const next = {ArrowDown:i+1, ArrowUp:i-1, Home:0, End:items.length-1}[e.key];
+    if (next == null) return;
+    e.preventDefault();
+    items[(next + items.length) % items.length].focus();
+  }
+  return <>
+    <button ref={trigger} type="button" popoverTarget={id} aria-haspopup="menu"
+      className={customer ? "status stateToggle s"+S.indexOf(current) : "choiceTrigger"}
+      aria-label={title+": "+label(current)} title={label(current)} disabled={disabled}>
+      {!customer && <Icon/>}<span>{current===S[6] ? "Máy bận" : label(current)}</span> <ChevronDown size={13}/>
+    </button>
+    <div id={id} role="menu" aria-label={title} popover="auto" className={"stateMenu "+(kind||"")}
+      onKeyDown={navigate} onToggle={e=>{
+        const menu=e.currentTarget;
+        if (!menu.matches(":popover-open")) return;
+        place(menu);
+        menu.querySelector('[aria-checked="true"]')?.focus({preventScroll:true});
+        const close = event => {
+          if (event.target !== menu) menu.hidePopover();
+        };
+        window.addEventListener("scroll", close, true);
+        window.addEventListener("resize", close);
+        cleanup.current=()=>{
+          window.removeEventListener("scroll", close, true);
+          window.removeEventListener("resize", close);
+        };
+        menu.addEventListener("beforetoggle",cleanup.current,{once:true});
+      }}>
+      {choices.map(s=><button type="button" key={s} role="menuitemradio" aria-checked={current===s}
+        disabled={!!customer && s===S[1]} onClick={e=>{
+          e.currentTarget.parentElement.hidePopover();
+          trigger.current.focus({preventScroll:true});
+          if(s!==current) change(s);
+        }}>
+        {!sorting && <i style={{background:["#81949f","#15aa81","#e67837","#2587df","#c09223","#cf5656","#df922f","#9472c6"][S.indexOf(s)] || (s==="Khách nóng"?"#f37243":"#16856d")}}/>}
+        {label(s)}{current===s && <Check size={15}/>}
+      </button>)}
+    </div>
+  </>;
+}
 
 export default function CustomerTable({
   page, go, limit, size, dense, compact,
@@ -41,7 +109,7 @@ export default function CustomerTable({
   organize,
   run,
   removeCustomers,
-  detail,
+  detail, changeStatus,
   campaign,
   dial,
   eligible,
@@ -125,34 +193,12 @@ export default function CustomerTable({
             onChange={(e) => Q(e.target.value)}
           />
         </label>
-        <label className="listChoice">
-          <ListFilter />
-          <select
-            aria-label="Lọc trạng thái"
-            value={filter}
-            onChange={(e) => F(e.target.value)}
-          >
-            {["Tất cả", "Khách nóng", ...S].map((s) => (
-              <option key={s} value={s}>
-                {s === "Tất cả" ? "Mọi trạng thái" : s}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="listChoice">
-          <ArrowUpDown />
-          <select
-            aria-label="Sắp xếp"
-            value={sort}
-            onChange={(e) => setSort(e.target.value)}
-          >
-            <option value="new">Mới nhất</option>
-            <option value="old">Cũ nhất</option>
-            <option value="name">Tên A–Z</option>
-            <option value="last">Vừa gọi</option>
-            <option value="calls">Gọi nhiều</option>
-          </select>
-        </label>
+        <div className="listChoice">
+          <StatusPicker kind="filterStatus" value={filter} change={F}/>
+        </div>
+        <div className="listChoice">
+          <StatusPicker kind="sort" value={sort} change={setSort}/>
+        </div>
         <button
           className="iconOnly"
           aria-pressed={dense}
@@ -269,9 +315,8 @@ export default function CustomerTable({
                 </span>
               )}
               <div className="clientState">
-                <span className={"status s" + S.indexOf(c.lead_status)}>
-                  {c.lead_status.replace("Khách nóng - ", "")}
-                </span>
+                <StatusPicker customer={c} disabled={locked || c.lead_status===S[1]}
+                  change={next=>run(()=>changeStatus(c,next))}/>
                 {!c.consent && (
                   <span title="Chưa đồng ý nhận cuộc gọi AI">
                     <LockKeyhole aria-label="Khóa gọi AI" />

@@ -1,9 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dialTarget, extensionSettings } from "../app/callio-phone.js";
+import { dialTarget, extensionSettings, earlyAudioRoute } from "../app/callio-phone.js";
 import { statuses } from "../app/core.js";
 
 const row = { phone: "+84901234567", consent: true, lead_status: statuses[0] };
+test("Gửi sớm khi có đường âm thanh UDP công cộng, chờ nếu mới có địa chỉ nội bộ", () => {
+  for (const [type,protocol,expected] of [["host","udp",0],["relay","tcp",0],["srflx","udp",1],["relay","udp",1]]) {
+    let calls=0;
+    earlyAudioRoute({candidate:{type,protocol,component:"rtp"},ready:()=>calls++});
+    assert.equal(calls,expected);
+  }
+});
 test("Máy nhánh chỉ gọi đúng số đã xác nhận và đủ điều kiện", () => {
   for (const index of [0, 2, 3, 4])
     assert.equal(

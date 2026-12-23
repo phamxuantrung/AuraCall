@@ -1,9 +1,10 @@
 "use client";
 import CustomerTable from "./customer-table";
 import ExtensionCall from "./extension-call";
+import PbxDialog from "./pbx-dialog";
 import { listCustomers } from "./customer-list";
 import { readResponse } from "./response";
-import { customerKey, customerTemplate } from "./customers";
+import { customerKey, customerTemplate, prepareImport } from "./customers";
 import Toast from "./toast";
 import { callVariables } from "./agent";
 import Studio from "./studio";
@@ -29,8 +30,8 @@ import {
   EyeOff,
 } from "lucide-react";
 import { useState as state, useRef, useEffect } from "react";
-import { defaults, statuses as S } from "./core";
-const eligible = (c) => c.consent && [S[0], S[4]].includes(c.lead_status);
+import { defaults, phone, statuses as S } from "./core";
+const eligible = (c) => c.consent && [S[0], S[4], S[6]].includes(c.lead_status);
 export default function Home() {
   const [checking, check] = state(true);
   const [show, toggle] = state(false);
@@ -49,6 +50,7 @@ export default function Home() {
     stop = useRef(false),
     last = useRef(0);
   const [checked, setChecked] = state(new Set());
+  const [batch,setBatch] = state([]);
   const [dialing, dial] = state(null);
   const [deleting, setDeleting] = state(false);
   const [importing, setImporting] = state(false);
@@ -62,6 +64,7 @@ export default function Home() {
   function size(value) { updateLimit(value); go(0); }
   const [folder, setFolder] = state(null);
   const [destination, setDestination] = state("");
+  const [importLocked, setImportLocked] = state(false);
   const [organizing, setOrganizing] = state(false);
   useEffect(() => { setChecked(new Set()); }, [search, filter, folder]);
   useEffect(() => {
@@ -113,6 +116,7 @@ export default function Home() {
   async function refresh() {
     const d = await api("list");
     set(d);
+    if (d.syncWarning && !running) M(d.syncWarning);
     return d;
   }
   useEffect(() => {
@@ -294,57 +298,72 @@ export default function Home() {
     }
   }
   async function detail(c) {
-    D({ ...c, history: await api("history", { id: c.id }) });
+    D({ ...c, originalPhone:c.phone, previous:c.lead_status, history: await api("history", { id: c.id }) });
   }
-  async function campaign(list, op = "call") {
+  function campaign(list) {
     if (data.demo) throw Error("Bản xem thử không gọi điện.");
-    if (
-      !confirm(
-        "Gọi " +
-          list.length +
-          " khách bằng " +
-          (op === "call" ? "AI" : "Callio") +
-          "?",
-      )
-    )
-      return;
+    if (!list.length || running) return;
+    setBatch(list);
+    M("");
+  }
+  async function callBatch(list,auth,report) {
     R(true);
     stop.current = false;
+    let failed=0, completed=0, outcome="";
     try {
       for (const [index, c] of list.entries()) {
         if (index && prefs.pause && !stop.current)
           await new Promise((r) => setTimeout(r, prefs.pause * 1000));
         if (stop.current) break;
-        M("Đang gọi " + c.name);
-        const { sid } = await api(op, { id: c.id });
+        report(index,"Đang gọi qua Asterisk","Giữ cửa sổ này mở đến khi cuộc gọi kết thúc.");
+        const { sid, failure } = await api("call", { id:c.id,phone:c.phone,...auth,confirm:true });
+        if (failure) {
+          failed++;
+          report(index,"Chưa kết nối được",failure);
+          await refresh();
+          if (list.length===1 || !/SIP (480|486|603)|không nghe|không bắt máy/i.test(failure)) throw Error(failure);
+          continue;
+        }
+        report(index,"Đang lấy kết quả","Đang đối chiếu hội thoại với ElevenLabs.");
         for (let i = 0; ; i++) {
           const d = await refresh();
-          if (
-            stop.current ||
-            d.logs.some((l) => l.call_sid === sid && l.call_outcome)
-          )
+          if(d.syncWarning) report(index,"Đang chờ kết quả",d.syncWarning);
+          const log = d.logs.find(l=>l.call_sid===sid);
+          if (log?.ai_summary?.includes("đối soát")) throw Error("Kiểm tra lịch sử ElevenLabs trước khi tiếp tục.");
+          if (/^SIP (401|403|407)\b/.test(log?.ai_summary || ""))
+            throw Error(log.ai_summary+" Kiểm tra xác thực SIP chiều ra của ElevenLabs.");
+          if (list.length===1 && log?.call_outcome===S[6])
+            throw Error(log.ai_summary?.startsWith("SIP ") ? log.ai_summary : "Cuộc gọi thất bại. Kiểm tra lịch sử ElevenLabs.");
+          if (log?.call_outcome) {
+            outcome=log.call_outcome;
+            if(outcome===S[6]) failed++; else completed++;
+            report(index,"Đã cập nhật kết quả",outcome);
             break;
+          }
           if (i >= (prefs.duration + 100) / 4)
-            throw Error("Thiếu webhook, hãy đối soát cuộc gọi");
+            throw Error("Chưa có kết quả. Kiểm tra lịch sử ElevenLabs trước khi gọi lại.");
           await new Promise((r) => setTimeout(r, 4000));
         }
       }
-      M("Đã kết thúc danh sách");
+      return {title:list.length===1?"Đã cập nhật kết quả":stop.current?"Đã dừng chiến dịch":"Đã kết thúc chiến dịch",
+        text:list.length===1?outcome:completed+" đã xử lý · "+failed+" thất bại · "+(list.length-completed-failed)+" chưa gọi"};
     } finally {
       R(false);
     }
   }
-  async function file(op, f) {
+  async function file(op, f, approved = false) {
     if (!f) return;
     if (op === "import") {
-      let rows;
-      if (/csv$/i.test(f.name))
-        rows = (await import("papaparse")).default.parse(await f.text(), {
+      let rows, hasConsent = false;
+      if (/csv$/i.test(f.name)) {
+        const parsed = (await import("papaparse")).default.parse(await f.text(), {
           header: true,
           transformHeader: customerKey,
           skipEmptyLines: true,
-        }).data;
-      else {
+        });
+        rows = parsed.data;
+        hasConsent = parsed.meta.fields?.includes("consent");
+      } else {
         const w = new (await import("exceljs")).default.Workbook();
         await w.xlsx.load(await f.arrayBuffer());
         const [, keys, ...values] = w.worksheets[0].getSheetValues();
@@ -358,6 +377,7 @@ export default function Home() {
       }
       if (!rows[0]) throw Error("Chưa có khách hàng. Nhập dữ liệu từ dòng 2.");
       if (!("phone" in rows[0])) throw Error("Thiếu cột SĐT hoặc phone.");
+      rows = prepareImport(rows, approved, hasConsent);
       let n = 0;
       try {
         for (let i = 0; i < rows.length; i += 300)
@@ -567,12 +587,10 @@ export default function Home() {
         </button>
       </header>
       <main className={studio ? "max-w-7xl mx-auto p-5 md:p-9" : "crm"}>
-        <Toast message={message} clear={M} />
-        {running && (
-          <button onClick={() => (stop.current = true)}>
-            Dừng sau số hiện tại
-          </button>
-        )}
+        {batch.length ? <PbxDialog list={batch} extension={data.extension} agent={data.config?.agent_name}
+          duration={prefs.duration} start={callBatch} stop={()=>{stop.current=true;}}
+          close={()=>{setBatch([]);M("");}} settings={()=>navigate("settings")}/>
+          : <Toast message={message} clear={M} />}
         {studio === "settings" ? (
           <Preferences
             data={data}
@@ -582,10 +600,16 @@ export default function Home() {
                 M("Chỉ áp dụng trong bản xem thử");
                 return;
               }
-              const prefs = await api("settings", values);
-              set({ ...data, prefs });
-              M("Đã lưu cài đặt");
-              await refresh();
+              try {
+                await api("settings", values);
+              } catch (error) {
+                await refresh().catch(() => {});
+                throw error;
+              }
+              const saved = await refresh();
+              M(saved.config?.is_active
+                ? "Đã lưu · " + saved.config.agent_name + " · Tối đa " + saved.prefs.duration + " giây"
+                : "Đã lưu cài đặt. Kiểm tra cấu hình trợ lý trong AI Studio.");
             }}
           />
         ) : studio ? (
@@ -609,15 +633,16 @@ export default function Home() {
         ) : (
           <>
             <footer className="crmTitle">
-              {!atHome && <button className="light backFolder" onClick={() => openFolder(null)}>
-                <ArrowLeft/> Thư mục
+              {!atHome && <button className="light backFolder" aria-label="Quay lại thư mục" title="Quay lại thư mục" onClick={() => openFolder(null)}>
+                <ArrowLeft/>
               </button>}
-              <div className="mr-auto folderTitle">
+              <div className={"mr-auto folderTitle"+(atHome?"":" folderHeading")}>
                 <h1>{atHome ? "Thư mục khách hàng" : folder === "all" ? "Tất cả khách hàng" : folderName(folder)}</h1>
                 <p>{atHome && folders.length + " thư mục riêng · "}{rows.length} khách hàng</p>
               </div>
               <button className="light" disabled={importing || deleting || organizing} onClick={() => {
                 setDestination(activeFolder?.id || "");
+                setImportLocked(false);
                 importBox.current.showModal();
               }}>
                 <Upload /> {importing ? "Đang nhập…" : "Nhập Excel"}
@@ -630,16 +655,20 @@ export default function Home() {
                 <label className="mt-4">Nhập vào thư mục
                   <select value={destination} onChange={e => setDestination(e.target.value)}>{folderOptions}</select>
                 </label>
-                <p>Chọn file .xlsx hoặc .csv để nhập ngay. Gọi AI chỉ áp dụng cho khách đã đồng ý nhận cuộc gọi.</p>
+                <p>Với danh sách đã đồng ý, mẫu 3 cột tự mở gọi AI. Nếu có cột “Đã đồng ý gọi AI” hoặc “consent”, quyền gọi theo từng dòng. Số trùng giữ nguyên.</p>
+                <label className="flex gap-2 items-center my-3">
+                  <input className="size-5" type="checkbox" checked={importLocked} onChange={e=>setImportLocked(e.target.checked)} />
+                  Danh sách chưa xác nhận đồng ý, chỉ nhập để quản lý
+                </label>
                 <input ref={importFile} hidden type="file" accept=".xlsx,.csv" onChange={e => {
                   const f = e.target.files[0];
                   if (!f) return;
                   e.target.value = "";
                   importBox.current.close();
                   setImporting(true);
-                  run(() => file("import", f)).finally(() => setImporting(false));
+                  run(() => file("import", f, !importLocked)).finally(() => setImporting(false));
                 }} />
-                <button onClick={() => importFile.current.click()}><Upload /> Chọn file để nhập</button>
+                <button onClick={() => importFile.current.click()}><Upload /> {importLocked ? "Nhập để quản lý" : "Nhập khách đã đồng ý gọi AI"}</button>
               </dialog>
               {atHome ? <button disabled={folderLock} onClick={() => run(() => organize("create"))}><FolderPlus/> Tạo thư mục</button> : <>
               <button className="light" onClick={() => run(report)}>
@@ -695,6 +724,11 @@ export default function Home() {
               visible, rows, search, Q, filter, F, sort, setSort, checked, setChecked,
               picked, selectable, allChecked, running, deleting, folderLock, folderOptions,
               organize, run, removeCustomers, detail, campaign, eligible, folder,
+              changeStatus: async (c,status) => {
+                await api("status",{id:c.id,status,previous:c.lead_status,count:c.call_count});
+                await refresh();
+                M("Đã cập nhật · "+status);
+              },
               folderName, M, queue, dial
             }} />
             <details className="panel crmHot folderHot"><summary>Khách nóng mới nhất</summary>
@@ -741,8 +775,16 @@ export default function Home() {
                 Đóng
               </button>
               <h2>{selected.name}</h2>
-              {[selected.phone, selected.age_group, selected.family_status].filter(Boolean).join(" · ")}
-              <div className="my-3"><button disabled={running || deleting} onClick={() => {
+              {[selected.age_group, selected.family_status].filter(Boolean).join(" · ")}
+              <label>Số điện thoại
+                <input type="tel" autoComplete="off" value={selected.phone}
+                  disabled={selected.previous===S[1] || running || deleting}
+                  aria-invalid={!phone(selected.phone)}
+                  onChange={e => D({...selected, phone:e.target.value})}/>
+              </label>
+              {!phone(selected.phone) ? <small role="alert">Nhập số di động hợp lệ, ví dụ 0912 345 678.</small>
+                : phone(selected.phone)!==selected.originalPhone && <small>Lưu số mới trước khi gọi.</small>}
+              <div className="my-3"><button disabled={running || deleting || phone(selected.phone)!==selected.originalPhone} onClick={() => {
                 const c = data.rows.find(row => row.id === selected.id);
                 if (c) dial(c);
               }}><Phone/> Gọi qua Callio</button></div>
@@ -757,7 +799,8 @@ export default function Home() {
               <label>
                 <input
                   type="checkbox"
-                  checked={selected.consent}
+                  disabled={[S[5],S[7]].includes(selected.lead_status)}
+                  checked={selected.consent && ![S[5],S[7]].includes(selected.lead_status)}
                   onChange={(e) =>
                     D({ ...selected, consent: e.target.checked })
                   }
@@ -777,7 +820,7 @@ export default function Home() {
                     </option>
                   ))}
                 </select>
-                <button
+                <button disabled={!phone(selected.phone) || selected.previous===S[1] || running || deleting}
                   onClick={() =>
                     run(async () => {
                       await api("edit", {
@@ -787,6 +830,7 @@ export default function Home() {
                       });
                       D(null);
                       await refresh();
+                      M("Đã lưu thông tin khách hàng");
                     })
                   }
                 >
